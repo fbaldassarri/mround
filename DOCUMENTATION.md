@@ -1,6 +1,6 @@
 # MRound Technical Documentation
 
-**Version: 0.1.0a6. Last updated: 2026-11-15.**
+**Version: 0.1.0a7. Last updated: 2026-12-06.**
 
 This document specifies what MRound does and how it is built. It is the
 authoritative technical reference; where it disagrees with a comment in the
@@ -443,6 +443,7 @@ mround/
 │   ├── calibration.py     dataset handling, batching
 │   ├── scoring.py         whole-model DeltaLoss, gradients by model size
 │   ├── device.py          peak and device memory as the array framework reports them
+│   ├── recurrences.py     a differentiable gated delta rule, for kernels with no gradient
 │   └── runner.py          orchestration, memory discipline
 ├── formats/
 │   ├── packing.py         uint32 bit packing for all widths
@@ -823,6 +824,29 @@ the model's width, because the block objective is a difference of two block
 outputs and a bfloat16 stream would put a noise floor of the same order as the
 signal on one side of it (D-026).
 
+**The sequences.** Under the reference's rule every calibration sequence is a
+document's first `seq_len` tokens, documents shorter than that passed over
+(`Packing.FILTER`), so every sequence opens a document, with the tokenizer's
+beginning of sequence token where it puts one; a window of the perplexity
+evaluator does so only where it opens the text. `packing="concat"` joins
+documents end to end, as the reference's `concat` option does.
+`packing="staggered"` keeps the reference's rule and starts every other
+sequence a seeded 1 to 64 tokens into its document, without that token
+(MEMORY.md D-079). `quantize`'s default is read off the tokenizer
+(`default_packing`, D-082): staggered where it begins every text with its
+beginning of sequence token, the reference's rule where it puts none. On A1's
+nineteen families at 4 bits (rows 284 to 321), the five whose tokenizer puts
+one were all better staggered, Llama 3.2 1B by 27.6% and LFM2.5 350M by 41.3%,
+whose tuning on the reference's rule alone failed on windows that do not open
+the text, Gemma 3 1B by 2.8%, Ministral 3 3B by 0.3% and InternLM 2.5 1.8B by
+0.06%; the fourteen without one moved by -4.3 to +2.5%, 0.15% better on the
+geometric mean, a draw, and keep the reference's rule. Staggering costs no
+time or memory. The parity harness asks for `"filter"` by name, so that its
+comparisons hold the reference's data whatever the tokenizer (D-037); a mixed
+run's scoring pass reads the corpus by `"filter"` too. The run says which it
+calibrates with once the tokenizer is read, and records it, resolved, with
+the corpus's hash, of which the packing is part.
+
 ### 5.7 The clamp boundary in the backward pass
 
 A code exactly on `q_min` or `q_max` counts as inside the clamp and receives
@@ -1039,6 +1063,22 @@ range, and silently taking an absolute value would corrupt the weights.
 Per-layer bit widths and group sizes are recorded in the checkpoint
 configuration so that mixed-precision models load correctly.
 
+**What stays dense.** A uniform run keeps the tensors outside the block stack,
+the embeddings and an untied output head, at the model's own precision, as the
+reference keeps a tied head and never quantizes embeddings outside its GGUF
+path; each is recorded as left dense, with its reason, in what the run reports
+and in `mround_run.json` (MEMORY.md D-080, from 2026-12-03; D-019 had rounded
+them). `dense_remainder=False`, or `mround quantize --round-remainder`, rounds
+them to nearest at the run's width, as `mlx-lm`'s own conversion does; a mixed
+run rounds them at its remainder width (D-034). A checkpoint written with them
+rounded is written again with them kept by `api.keep_remainder_dense`, without
+tuning: the block layers are read back out of it, the codes unpacked and the
+fixed offset of the symmetric branch taken off, the scales as stored, so that
+the export above writes each of their three tensors back bit for bit. That is
+exact only where the biases are a function of the stored scales, so it checks
+that they are, and refuses an asymmetric checkpoint, whose zero point a stored
+bias and scale need not give back.
+
 **The files.** The weights sit beside `config.json`, which carries the
 quantization block, and `model.safetensors.index.json`, which names the file
 each tensor is in. Up to five binary gigabytes (5,368,709,120 bytes, mlx-lm's
@@ -1048,7 +1088,10 @@ its own: consecutive runs of tensors, each run at most the limit, in
 a file of its own. mlx-lm's loader reads every `model*.safetensors` in the
 directory and ignores the index, so an export into a directory that holds an
 earlier checkpoint removes, once its own files are written, the earlier weight
-files it did not overwrite, and nothing else.
+files it did not overwrite, and nothing else. Beside them go the tokenizer's
+files and, as mlx-lm's own `convert` copies them, the source's Python files,
+which a configuration's `auto_map` names, and its `generation_config.json`
+(MEMORY.md D-072).
 
 ### 6.3 GGUF
 
@@ -1102,8 +1145,18 @@ written.
 forward pass. Importance matrix accumulation and activation capture therefore
 require explicit instrumentation. Resolution: the runner substitutes stand in
 modules instead of attaching hooks: a recorder that raises at the block boundary
-(MEMORY.md D-023) and the tunable wrapper's collection mode (D-030). This is more
-code but it is also more legible.
+(MEMORY.md D-023), a pass through in every block's place that records what the
+model's own loop hands each one, computing none (D-070), and the tunable
+wrapper's collection mode (D-030). This is more code but it is also more
+legible.
+
+**No bounds check on a lookup.** An embedding lookup past the end of its table
+returns whatever the memory beyond it holds, without an error: GPT-2's 1,024
+learned positions, asked for position 2,047, give values that are not a number
+or are no position at all. Resolution: a sequence longer than the positions a
+model's configuration declares is refused before anything is computed, for
+calibration and for scoring, and `mround evaluate` scores a shorter window on
+such a model (D-071).
 
 **No ambient gradient mode.** There is no global flag to disable gradient
 tracking. Gradients are produced by a function transformation, so code either is
@@ -1125,6 +1178,24 @@ when needed. Their differentiability must be verified before one is used inside
 the tuning loop rather than assumed; the safe pattern is to use custom kernels
 for non-differentiated stages, such as the scale search and packing, and to keep
 the gradient path in standard MLX operations.
+
+The same holds for a kernel a model brings with it. `mlx-lm` runs Qwen3.5's
+gated delta rule, in its linear attention layers, as a custom Metal kernel, and
+the first tuning step through such a layer stops with `[Primitive::vjp] Not
+implemented for CustomKernel`; the loop over the tokens `mlx-lm` falls back to
+differentiates, but keeps every step's state for the backward, about 80 GB a
+layer at 2,048 tokens. Resolution: while the blocks are tuned and while a mixed
+run's scoring differentiates the model, the rule runs in a chunked form,
+`mround/pipeline/recurrences.py`, built of standard operations and of LAPACK's
+triangular inverse on the CPU stream, whose gradient, which MLX lacks, is written
+out; it is put into the model's own modules and taken out on every path, so the
+checkpoint runs the kernel as `mlx-lm` ships it (D-077). Its matrix products go through the GPU's, which round
+float32 inputs (section 5.1), where the kernel's arithmetic does not; how far
+apart the two land on a model is what `support_matrix.py --stage recurrence`
+measures, with the rule's own arithmetic on the CPU stream as a third way, so
+that the GPU's products stand apart from the rule's arithmetic (D-078). On
+Qwen3.5 0.8B on the Mac the logits of the first two differ by 2.3e-3 of the
+largest, a mean divergence of 3.6e-6 nats (log0388).
 
 ---
 
@@ -1160,8 +1231,18 @@ remainder dense) and against the original, all three scored by one evaluator,
 and records a `parity-rtn` row, which states no bar (MEMORY.md D-054); the task
 suite on its three checkpoints is a `zeroshot` row like a head to head row's,
 naming it as `rtn_row`, with round-to-nearest in the reference's place (D-056).
-A trajectory comparison matched seed for seed across frameworks is explicitly
-not attempted, because it is not achievable and pursuing it wastes effort.
+Against another quantizer, GPTQ or AWQ as `mlx-lm` implements them, produced on
+the tokens the checkpoint was tuned on with the remainder dense, the same
+harness records a `parity-baseline` row, after checking that both arms read the
+same tokens by content hash and quantize the same modules (D-061) and that the
+arm holds no value that is not finite. GPTQ's arm is computed from the model in
+float32 and stored at the model's precision, since `mlx-lm` forms its Hessian
+products in the precision of the activations and in bfloat16 their damped sum
+need not be positive definite (D-065). The task suite on such a row is a
+`zeroshot` row naming it as `baseline_row`, the arm given by `--baseline-dir`
+(D-066). A trajectory comparison matched seed for seed across frameworks is
+explicitly not attempted, because it is not achievable and pursuing it wastes
+effort.
 
 **Integration tests.** *(Planned.)* End to end on models small enough to run
 in continuous integration. `tests/integration/` is empty; the end to end path
@@ -1183,7 +1264,10 @@ the precision it settled on and whether it compiled. A `memory` block carries
 peak figures where a harness observed them, resident set and allocator peak
 kept apart because they are different claims. The head to head rows written
 under schema 1 are restated, one `provenance` row each (rows 55 to 79, `source`
-naming the row), because a correction is a new line and never an edit. The
+naming the row), because a correction is a new line and never an edit. For the
+same reason a record holding a number that is not finite is refused before the
+ledger is opened: NaN and infinity are not JSON, and row 254, a GPTQ arm whose
+perplexity was not a number, is the one line that holds one (retracted). The
 ledger does not yet record the commit that produced a line; adding it is an
 open item.
 

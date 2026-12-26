@@ -271,7 +271,28 @@ class TestLazyLoading:
         monkeypatch.setattr(loader, "require_apple_silicon", lambda: None)
         monkeypatch.setattr(mlx_lm, "load", fake_load)
         loader.load_model("some/model", lazy=lazy)
-        assert seen == {"return_config": True, "lazy": lazy}
+        assert seen["lazy"] is lazy
+
+    def test_a_repositorys_own_code_is_refused_without_a_question(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Told nothing, transformers asks on a terminal whether to run a
+        # tokenizer that is the repository's own Python (MEMORY.md D-069).
+        mlx_lm = pytest.importorskip("mlx_lm")
+        seen: dict[str, Any] = {}
+
+        def fake_load(_source: str, **kwargs: Any) -> tuple[Any, Any, dict[str, Any]]:
+            seen.update(kwargs)
+            return nn.Linear(4, 4), object(), {"model_type": "fake"}
+
+        monkeypatch.setattr(loader, "require_apple_silicon", lambda: None)
+        monkeypatch.setattr(mlx_lm, "load", fake_load)
+        loader.load_model("some/model")
+        assert seen == {
+            "tokenizer_config": {"trust_remote_code": False},
+            "return_config": True,
+            "lazy": False,
+        }
 
     def test_the_quantize_entry_point_loads_lazily(self) -> None:
         assert "load_model(model, lazy=True)" in inspect.getsource(api.quantize)
@@ -390,7 +411,7 @@ class TestAfterTheLoop:
         assert [path for path, _, _ in dense] == ["embed_tokens", "lm_head"]
         assert all(layer is None for _, layer, _ in dense)
         assert {reason for _, _, reason in dense} == {
-            "dense by request, to match a reference's coverage"
+            "dense, as the tensors outside the blocks are kept"
         }
         with pytest.raises(AssertionError, match="was rounded"):
             list(api._round_to_nearest_layers(bundle, scheme))

@@ -175,8 +175,12 @@ class TestPredictMemory:
 
     def test_a_dense_remainder_rounds_nothing(self, tmp_path: Path) -> None:
         directory = _model_dir(tmp_path, QWEN_7B)
-        rounded = api.predict_memory(directory, bits=2).prediction
+        rounded = api.predict_memory(directory, bits=2, dense_remainder=False).prediction
         dense = api.predict_memory(directory, bits=2, dense_remainder=True).prediction
+        # A uniform run keeps it dense by default (MEMORY.md D-080), and a
+        # mixed one rounds it.
+        assert api.predict_memory(directory, bits=2).prediction == dense
+        assert not api.predict_memory(directory, average_bits=2.5).prediction.run.dense_remainder
         assert dense.run.dense_remainder
         assert not rounded.run.dense_remainder
         assert dense.stages["remainder"] < rounded.stages["remainder"]
@@ -268,6 +272,71 @@ class TestTheCommandLine:
         assert main(argv) == 1
         assert seen["memory_budget"] is None
         assert seen["memory_check"] is True
+
+    def test_the_remainder_is_kept_unless_asked_and_said_either_way(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # A uniform run keeps it dense by default (MEMORY.md D-080), the
+        # request says so before the run starts, and --round-remainder rounds
+        # it as mlx-lm's own conversion does.
+        seen: list[Any] = []
+
+        def quantize(*_: Any, **kwargs: Any) -> None:
+            seen.append(kwargs["dense_remainder"])
+            msg = "stopped after the arguments were seen"
+            raise MRoundError(msg)
+
+        monkeypatch.setattr(api, "quantize", quantize)
+        argv = ["quantize", "a-model", "-o", "out"]
+        assert main(argv) == 1
+        assert "outside blocks    kept at the model's own precision" in capsys.readouterr().out
+        assert main([*argv, "--round-remainder"]) == 1
+        assert "outside blocks    rounded at 4 bits" in capsys.readouterr().out
+        assert seen == [None, False]
+        assert main([*argv, "--average-bits", "3"]) == 1
+        assert "rounded at the width nearest the average" in capsys.readouterr().out
+        assert main([*argv, "--average-bits", "3", "--remainder-bits", "6"]) == 1
+        assert "outside blocks    rounded at 6 bits" in capsys.readouterr().out
+
+    def test_the_packing_is_passed_on_and_said_before_the_run(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # Unasked, quantize reads it off the tokenizer (MEMORY.md D-082), so
+        # the request says the rule; asked, it says the packing.
+        seen: list[Any] = []
+
+        def quantize(*_: Any, **kwargs: Any) -> None:
+            seen.append(kwargs["packing"])
+            msg = "stopped after the arguments were seen"
+            raise MRoundError(msg)
+
+        monkeypatch.setattr(api, "quantize", quantize)
+        argv = ["quantize", "a-model", "-o", "out"]
+        assert main(argv) == 1
+        assert (
+            "sequences         staggered if the tokenizer begins every text with its "
+            "beginning of sequence token, else filter"
+        ) in capsys.readouterr().out
+        assert main([*argv, "--packing", "filter"]) == 1
+        assert "sequences         filter\n" in capsys.readouterr().out
+        assert seen == [None, "filter"]
+
+    def test_a_dry_run_predicts_the_remainder_asked_for(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        directory = _model_dir(tmp_path, QWEN_7B)
+        asked: list[dict[str, Any]] = []
+        real = api.predict_memory
+
+        def predict(*args: Any, **kwargs: Any) -> Any:
+            asked.append(kwargs)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(api, "predict_memory", predict)
+        main(["quantize", str(directory), "--dry-run", "--round-remainder"])
+        main(["quantize", str(directory), "--dry-run"])
+        capsys.readouterr()
+        assert [kwargs["dense_remainder"] for kwargs in asked] == [False, None]
 
 
 @pytest.mark.needs_mlx

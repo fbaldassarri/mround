@@ -107,7 +107,10 @@ class RunRecord:
             ``evaluation`` names as ``head_to_head_row`` (MEMORY.md D-049), or
             from 2026-11-15 of one ``parity-rtn`` row, named as ``rtn_row``,
             its ``tasks`` keyed ``original``, ``rtn`` and ``quantized``
-            (MEMORY.md D-056); a reader averaging perplexities skips it too,
+            (MEMORY.md D-056), or from 2026-11-21 of one ``parity-baseline``
+            row, named as ``baseline_row``, its ``tasks`` keyed
+            ``original``, ``baseline`` and ``quantized`` (MEMORY.md D-066);
+            a reader averaging perplexities skips it too,
             since its perplexity field is ``None`` and its scheme, tuning and
             calibration repeat the row it cites. ``parity-rtn``, from
             2026-11-09, is written by the same harness as
@@ -116,7 +119,23 @@ class RunRecord:
             size and coverage, and against the original, its perplexity keyed
             ``original``, ``rtn`` and ``quantized`` (MEMORY.md D-054). It
             states no bar, so a reader of head to head rows filters it out by
-            kind.
+            kind. ``parity-baseline`` (MEMORY.md D-061) is written by the
+            same harness for an MRound checkpoint set against an arm of another
+            quantizer, GPTQ or AWQ, produced on the same tokens at the same
+            width, group size and coverage, and against the original, its
+            perplexity keyed ``original``, ``baseline`` and ``quantized``. It
+            states no bar either. Row 254, the first, is retracted: its GPTQ
+            arm scored not a number (MEMORY.md D-065). ``support``, from
+            2026-11-29, is one cell of A1's support matrix, written by
+            ``scripts/support_matrix.py``: a member of a model family
+            quantized by :func:`mround.api.quantize`'s own defaults, set
+            against round-to-nearest at the same scheme and coverage and
+            against the original, its perplexity keyed ``original``, ``rtn``
+            and ``quantized``, a value that was not finite stored as ``None``
+            and named in the notes, and its ``evaluation`` naming the
+            ``family``, the ``architecture`` and the ``generation`` of the
+            original and the quantized checkpoint in stock ``mlx-lm``
+            (MEMORY.md D-074). It states no bar either.
         model: Hugging Face id or path of the model measured.
         scheme: Bits, group size, symmetry, as a plain mapping.
         tuning: The tuning configuration, or ``None`` for round-to-nearest.
@@ -130,7 +149,8 @@ class RunRecord:
             requested count, 65536, where 65504 were scored), ``seq_len``,
             ``stride``, and from row 45 ``requested_tokens`` and ``dtype``.
             ``generate`` and ``zeroshot`` rows carry keys of their own; a
-            ``zeroshot`` row names ``head_to_head_row`` or ``rtn_row``, the
+            ``zeroshot`` row names ``head_to_head_row``, ``rtn_row`` or
+            ``baseline_row``, the
             suite, the ``lm_eval`` release, the requests and scored tokens per
             arm, and from row 98 ``mlx_device``.
         perplexity: Measured perplexities by label, such as ``original`` and
@@ -145,7 +165,10 @@ class RunRecord:
             under ``memory`` from schema 2; tokens per second and a peak in GB
             on ``generate`` rows; ``seconds`` per arm on ``zeroshot`` rows;
             MRound's seconds and ``rtn_seconds``, the baseline's build, on
-            ``parity-rtn`` rows.
+            ``parity-rtn`` rows and on ``support`` rows, which add the
+            scoring's ``seconds`` per arm and the run's ``predicted_seconds``,
+            and ``baseline_seconds`` with its host on ``parity-baseline``
+            rows.
         environment: Machine and software versions where the row was
             written, which for a head to head row is the scoring machine and
             not the machine that produced the reference arm. Its ``packages``
@@ -171,7 +194,10 @@ class RunRecord:
             2026-09-24 ran float32, with ``torch.compile`` off under 0.14.2
             and on under 0.15.0 (MEMORY.md, 2026-09-23). ``None`` for rows
             with no reference arm and for head to head rows written under
-            schema 1, whose provenance rows carry it instead.
+            schema 1, whose provenance rows carry it instead. On a
+            ``parity-baseline`` row, where the baseline arm was produced, in
+            the same version fields with its ``host`` and ``device`` and the
+            quantizer's ``implementation`` and ``implementation_version``.
         memory: Peak memory, in bytes, where a harness observed it:
             ``mround_peak_bytes`` (the framework's own peak allocation),
             ``mround_rss_bytes`` and ``reference_rss_bytes`` (each process's
@@ -379,14 +405,19 @@ def append_record(record: RunRecord, path: str | Path = LEDGER_PATH) -> Path:
 
     Returns:
         The path written.
-    """
-    destination = Path(path)
-    destination.parent.mkdir(parents=True, exist_ok=True)
 
+    Raises:
+        ValueError: If a number in the record is not finite. NaN and infinity
+            are not JSON, and a line once written is never edited, so the
+            record is refused before the ledger is opened.
+    """
     payload = dataclasses.asdict(record)
     if not payload["recorded"]:
         payload["recorded"] = datetime.datetime.now(datetime.UTC).replace(microsecond=0).isoformat()
-    line = json.dumps(payload, sort_keys=True, default=str)
+    line = json.dumps(payload, sort_keys=True, default=str, allow_nan=False)
+
+    destination = Path(path)
+    destination.parent.mkdir(parents=True, exist_ok=True)
 
     with destination.open("a", encoding="utf-8") as handle:
         handle.write(line + "\n")

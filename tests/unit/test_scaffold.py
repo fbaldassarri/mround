@@ -16,6 +16,7 @@ import importlib.util
 import json
 import pkgutil
 import platform
+import re
 import sys
 from pathlib import Path
 
@@ -26,6 +27,12 @@ from mround.cli.main import build_parser, main
 
 PACKAGE_ROOT = Path(mround.__file__).parent
 REPO_ROOT = PACKAGE_ROOT.parent
+
+# A checkout has pyproject.toml beside the package. Installed from a wheel, as a
+# release delivers it (MEMORY.md D-062), the package sits in site-packages,
+# whose other directories are other distributions', so a walk over this
+# repository's authored directories finds the package alone there.
+IN_A_CHECKOUT = (REPO_ROOT / "pyproject.toml").is_file()
 
 
 def _module_names() -> list[str]:
@@ -48,6 +55,7 @@ AUTHORED_DIRECTORY_PATTERNS = (
     "paper",
     "analysis",
     "ubuntu-*",
+    "baselines",
 )
 
 # The directories that exist in every checkout, private or published.
@@ -189,6 +197,22 @@ class TestPackage:
         assert isinstance(mround.__version__, str)
         assert mround.__version__
 
+    @pytest.mark.skipif(not IN_A_CHECKOUT, reason="an installed wheel carries no README")
+    def test_the_readme_installs_the_wheel_of_this_version(self) -> None:
+        # Each release attaches its wheel and the README installs it by URL
+        # (MEMORY.md D-062), so a release that left the URL alone would install
+        # the release before it. The public README is under public/ in the
+        # private tree and at the root of the exported one.
+        for readme in (REPO_ROOT / "public" / "README.md", REPO_ROOT / "README.md"):
+            if readme.is_file():
+                break
+        else:
+            pytest.skip("no README in this tree")
+        text = readme.read_text(encoding="utf-8")
+        wheels = set(re.findall(r"releases/download/([^/\s]+)/(mround-[^\s\"]+?\.whl)", text))
+        version = mround.__version__
+        assert wheels == {(version, f"mround-{version}-py3-none-any.whl")}, wheels
+
     def test_every_module_imports(self) -> None:
         # A stub that raises NotImplementedError when called is fine. A stub
         # that cannot even be imported means the skeleton is broken.
@@ -296,6 +320,9 @@ class TestLicenseHeaders:
         ]
         assert not missing, f"missing or misplaced license header: {missing}"
 
+    @pytest.mark.skipif(
+        not IN_A_CHECKOUT, reason="an installed wheel holds the package alone, not the repository"
+    )
     def test_the_header_check_covers_every_authored_directory(self) -> None:
         # The directories every checkout has are found, so a directory renamed
         # or moved does not quietly leave the check, and the walk reaches
@@ -428,9 +455,10 @@ class TestEnvironment:
 
     @pytest.mark.skipif(sys.platform != "darwin", reason="macOS only")
     def test_macos_is_new_enough_for_mlx(self) -> None:
-        # MLX requires macOS 14 or later; MRound targets 26 (Tahoe) or later.
-        # Reported as a warning-shaped assertion because someone running only
-        # the reference layer on an older machine is doing something reasonable.
+        # MLX requires macOS 14 or later; MRound requires 26 (Tahoe) or later
+        # and its loader refuses anything older (TestHostCheck). This one asks
+        # only for MLX's floor, because someone running only the reference
+        # layer on an older machine is doing something reasonable.
         release = platform.mac_ver()[0]
         if not release:
             pytest.skip("could not determine the macOS version")
@@ -439,6 +467,83 @@ class TestEnvironment:
             f"macOS {release} is below the 14.0 that MLX requires; the "
             "framework-free reference layer still works, but nothing on Metal will"
         )
+
+
+class TestHostCheck:
+    """The loader's host check on hosts made up from what :mod:`platform` says.
+
+    It is the check `mround doctor` reports, and replacing :mod:`platform`'s
+    answers lets every case run on any machine. The floor is macOS 26
+    (MEMORY.md D-063), read from the kernel's release.
+    """
+
+    @staticmethod
+    def _host(
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        processor: str = "arm",
+        release: str = "25.0.0",
+        mac: str = "26.0",
+    ) -> None:
+        monkeypatch.setattr(platform, "system", lambda: "Darwin")
+        monkeypatch.setattr(platform, "machine", lambda: "arm64")
+        monkeypatch.setattr(platform, "processor", lambda: processor)
+        monkeypatch.setattr(platform, "release", lambda: release)
+        monkeypatch.setattr(platform, "mac_ver", lambda *_a, **_k: (mac, ("", "", ""), "arm64"))
+
+    @pytest.mark.parametrize("release", ["25.0.0", "25.6.0", "27.2.0"])
+    def test_macos_26_and_later_pass(self, monkeypatch: pytest.MonkeyPatch, release: str) -> None:
+        # Darwin 25 is macOS 26, the first release of the renumbering; 25.6.0
+        # and 27.2.0 are the two this project's Mac has recorded (the ledger's
+        # environment.system).
+        from mround.pipeline.loader import require_apple_silicon  # noqa: PLC0415
+
+        self._host(monkeypatch, release=release)
+        require_apple_silicon()
+
+    def test_a_mac_below_26_is_refused_with_its_version(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from mround.exceptions import PlatformError  # noqa: PLC0415
+        from mround.pipeline.loader import MACOS_FLOOR, require_apple_silicon  # noqa: PLC0415
+
+        self._host(monkeypatch, release="24.6.0", mac="15.6.1")
+        with pytest.raises(PlatformError) as caught:
+            require_apple_silicon()
+        message = str(caught.value)
+        assert f"macOS {MACOS_FLOOR} or later" in message
+        assert "macOS 15.6.1 (Darwin 24.6.0)" in message
+        assert "mround.reference" in message
+
+    def test_an_unreadable_kernel_release_is_let_through(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Nothing is known against such a host, so the check does not invent a
+        # refusal; the architecture checks before it still apply.
+        from mround.pipeline.loader import require_apple_silicon  # noqa: PLC0415
+
+        self._host(monkeypatch, release="")
+        require_apple_silicon()
+
+    def test_rosetta_is_named_before_the_version(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # An emulated interpreter on an old macOS has two problems; the one it
+        # can fix by rebuilding the environment is named first.
+        from mround.exceptions import PlatformError  # noqa: PLC0415
+        from mround.pipeline.loader import require_apple_silicon  # noqa: PLC0415
+
+        self._host(monkeypatch, processor="i386", release="24.6.0", mac="15.6.1")
+        with pytest.raises(PlatformError, match="Rosetta"):
+            require_apple_silicon()
+
+    def test_doctor_reports_the_refusal_word_for_word(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from mround.cli.main import _doctor_report  # noqa: PLC0415
+
+        self._host(monkeypatch, release="24.6.0", mac="15.6.1")
+        verdict = next(c for c in _doctor_report()["checks"] if c["name"] == "apple silicon")
+        assert verdict["ok"] is False
+        assert "macOS 26 or later" in verdict["detail"]
 
 
 class TestCLI:
@@ -563,4 +668,8 @@ class TestCLI:
 
         report = _doctor_report()
         verdict = next(c for c in report["checks"] if c["name"] == "apple silicon")
-        assert verdict["ok"] == (sys.platform == "darwin" and platform.machine() == "arm64")
+        darwin = platform.release().split(".", 1)[0]
+        new_enough = not darwin.isdigit() or int(darwin) >= 25
+        assert verdict["ok"] == (
+            sys.platform == "darwin" and platform.machine() == "arm64" and new_enough
+        )

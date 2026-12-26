@@ -11,20 +11,34 @@ anyone spends an afternoon wondering why a change helped.
 Four choices here change the result and are therefore decided rather than
 inherited from whatever the loader happened to return.
 
-**The default matches the reference implementation.** Documents shorter than the
+**The rule matches the reference implementation.** Documents shorter than the
 sequence length are dropped and the survivors are truncated to it. That is not
 the corpus this file would build if comparability were free: at 2048 tokens it
 keeps only the long documents, which is a real selection on a mixed corpus. It is
 what the reference does by default, and MEMORY.md Q-003 decided that matching it
 is worth more right now than a cleaner corpus of our own, because a difference
 between MRound and the reference should be attributable to the method rather than
-to the data.
+to the data. It is :func:`build_calibration_set`'s default, and ``quantize``'s
+for every tokenizer but one kind, below.
 
 **Concatenation is available and off, exactly as in the reference.** It packs
 documents end to end and chops the stream into full-length sequences, which uses
 the short-form text the default discards and keeps no document over any other.
 Selecting between the two is a measurement, not an opinion, and the content hash
 makes the two corpora tell themselves apart.
+
+**Staggered sequences are the default where a tokenizer opens every text.**
+Under the reference's rule every sequence opens a document, beginning of
+sequence token and all, where a window of an evaluation does so only when it
+opens the text. The staggered mode keeps that rule and starts every other
+sequence inside its document without that token (MEMORY.md D-079). Measured on
+nineteen model families at 4 bits, it made all five whose tokenizer begins
+every text with such a token better, two of them by 28 and 41 percent where
+the reference's rule had left a tuning that fails on a window that does not
+open its text, and left the fourteen without one where they were on the
+whole. So ``quantize`` calibrates staggered where the tokenizer opens every
+text with that token and by the reference's rule elsewhere
+(:func:`default_packing`, D-082).
 
 **One quality filter is applied in both modes.** A sequence whose final token
 occupies more than half of it is dropped. That screens out whitespace runs and
@@ -70,10 +84,12 @@ if TYPE_CHECKING:
 
 __all__ = [
     "KNOWN_CORPORA",
+    "STAGGER_LIMIT",
     "CalibrationSet",
     "Packing",
     "build_calibration_set",
     "content_hash",
+    "default_packing",
     "load_calibration_set",
     "save_calibration_set",
 ]
@@ -84,15 +100,24 @@ class Packing(enum.StrEnum):
 
     Attributes:
         FILTER: Keep documents already at least ``seq_len`` tokens and truncate
-            them to it. The reference implementation's default, and therefore
-            MRound's.
+            them to it. The reference implementation's default, and MRound's
+            for a tokenizer that puts no token of its own before a text.
         CONCAT: Join documents end to end and chop the stream into full-length
             sequences. Uses the short-form text ``FILTER`` discards, at the cost
             of sequences that span a document boundary.
+        STAGGERED: ``FILTER``'s rule, but every other sequence starts a seeded
+            one to :data:`STAGGER_LIMIT` tokens into its document, without the
+            beginning of sequence token a tokenizer puts first. Under
+            ``FILTER`` every sequence opens a document, and so does a window
+            of an evaluation only where it opens the text; the others start
+            anywhere, with no such token. MRound's default for a tokenizer
+            that begins every text with that token (:func:`default_packing`,
+            MEMORY.md D-079 and D-082).
     """
 
     FILTER = "filter"
     CONCAT = "concat"
+    STAGGERED = "staggered"
 
 
 # Where a short name resolves to on the Hub, as (repository, configuration,
@@ -128,6 +153,11 @@ _REPETITION_DIVISOR = 2
 # Below this the repetition rule stops being meaningful, since almost any short
 # sequence has some token in half its positions. The reference guards the same way.
 _MIN_SEQ_LEN_FOR_REPETITION = 2
+
+# The furthest into its document a staggered sequence starts, in tokens past
+# the beginning of sequence token: well inside a document's first paragraph,
+# and a bound on what the encoder reads past seq_len for it.
+STAGGER_LIMIT = 64
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -206,6 +236,48 @@ def _select(streams: Iterable[Sequence[int]], *, n_samples: int, seq_len: int) -
         if len(ids) < seq_len:
             continue
         sample = list(ids[:seq_len])
+        if _is_degenerate(sample, seq_len):
+            continue
+        samples.append(sample)
+        if len(samples) >= n_samples:
+            break
+    return samples
+
+
+def _stagger(
+    streams: Iterable[Sequence[int]],
+    *,
+    n_samples: int,
+    seq_len: int,
+    bos: int | None,
+    seed: int,
+) -> list[list[int]]:
+    """``FILTER``'s rule, with every other sequence started inside its document.
+
+    The even sequences are what :func:`_select` keeps: a document's first
+    ``seq_len`` tokens, the beginning of sequence token among them where the
+    tokenizer puts one. The odd ones drop that token and start a seeded one
+    to :data:`STAGGER_LIMIT` tokens further in, from a document long enough
+    to hold ``seq_len`` tokens there; a document that is not is passed over,
+    as :func:`_select` passes over a short one. The offsets come from their
+    own generator seeded with the corpus's seed, so the same arguments give
+    the same corpus.
+    """
+    offsets = random.Random(seed)
+    samples: list[list[int]] = []
+    for document in streams:
+        ids = list(document)
+        if len(samples) % 2 == 0:
+            if len(ids) < seq_len:
+                continue
+            sample = ids[:seq_len]
+        else:
+            if bos is not None and ids and ids[0] == bos:
+                ids = ids[1:]
+            start = offsets.randint(1, STAGGER_LIMIT)
+            if len(ids) < start + seq_len:
+                continue
+            sample = ids[start : start + seq_len]
         if _is_degenerate(sample, seq_len):
             continue
         samples.append(sample)
@@ -405,11 +477,46 @@ def _truncating_encoder(tokenizer: object, seq_len: int | None) -> Callable[[str
     return lambda text: encode(text, truncation=True, max_length=seq_len)
 
 
+# Texts to encode to learn whether a tokenizer puts its beginning of sequence
+# token before every text: one that does puts it before both, and two texts
+# that open on different words cannot both open on that id by chance.
+_OPENING_PROBES = ("Calibration", "a sequence")
+
+
+def default_packing(tokenizer: Any) -> Packing:
+    """The packing ``quantize`` calibrates with when it is not asked for one.
+
+    ``STAGGERED`` for a tokenizer that begins every text it encodes with its
+    beginning of sequence token, read as the corpus's encoder reads a
+    document; ``FILTER``, the reference's rule, for any other.
+
+    Under ``FILTER`` such a tokenizer's every calibration sequence opens with
+    that token, and a tuning never shown a sequence that opens without it
+    can fail on one: of the five such models among A1's nineteen families,
+    Llama 3.2 1B lost 8.8 times round-to-nearest's perplexity on a window of
+    the evaluation that did not open its text, and staggering made all five
+    better, by 0.06 to 41 percent. A tokenizer without one opens every
+    sequence on an ordinary token under either rule, and staggering left the
+    fourteen such models where they were on the whole: six better and eight
+    worse, none by more than 4.3 percent, 0.15 percent better on the
+    geometric mean (MEMORY.md D-082).
+
+    Raises:
+        CalibrationError: If the tokenizer has no callable ``encode``.
+    """
+    encode = _truncating_encoder(tokenizer, None)
+    bos = getattr(tokenizer, "bos_token_id", None)
+    if bos is None:
+        return Packing.FILTER
+    openings = [list(encode(text))[:1] for text in _OPENING_PROBES]
+    return Packing.STAGGERED if all(ids == [bos] for ids in openings) else Packing.FILTER
+
+
 def build_calibration_set(
     tokenizer: Any,
     *,
     source: str = DEFAULT_CORPUS,
-    packing: Packing = Packing.FILTER,
+    packing: Packing | str = Packing.FILTER,
     n_samples: int = 128,
     seq_len: int = 2048,
     batch_size: int = 8,
@@ -423,8 +530,10 @@ def build_calibration_set(
     Args:
         tokenizer: The model's tokenizer.
         source: Dataset identifier, or a path to a local text file.
-        packing: How documents become sequences. The default drops documents
-            shorter than ``seq_len``, matching the reference implementation.
+        packing: How documents become sequences, a :class:`Packing` or its
+            value. The default drops documents shorter than ``seq_len``,
+            matching the reference implementation, whatever the tokenizer:
+            ``quantize`` asks :func:`default_packing` for its own.
         n_samples: Sequences to draw.
         seq_len: Tokens per sequence. Nothing is padded, so every sequence is
             exactly this long.
@@ -451,18 +560,23 @@ def build_calibration_set(
     # there; packing uses every token of every document and must not. With
     # the truncating encoder applied to both, a packed corpus was made of
     # documents each cut to seq_len, and the remedy the error below
-    # recommends for a small corpus made the corpus smaller still.
-    encode = _truncating_encoder(tokenizer, None if packing is Packing.CONCAT else seq_len)
+    # recommends for a small corpus made the corpus smaller still. Staggering
+    # reads at most its limit further, and the token before it.
+    reach = {Packing.FILTER: seq_len, Packing.STAGGERED: seq_len + STAGGER_LIMIT + 1}
+    encode = _truncating_encoder(tokenizer, reach.get(packing))
     documents = (encode(text) for text in _iter_documents(source, seed=seed))
+    bos = getattr(tokenizer, "bos_token_id", None)
 
     if packing is Packing.CONCAT:
         samples = _pack(
             documents,
             n_samples=n_samples,
             seq_len=seq_len,
-            bos=getattr(tokenizer, "bos_token_id", None),
+            bos=bos,
             eos=getattr(tokenizer, "eos_token_id", None),
         )
+    elif packing is Packing.STAGGERED:
+        samples = _stagger(documents, n_samples=n_samples, seq_len=seq_len, bos=bos, seed=seed)
     else:
         samples = _select(documents, n_samples=n_samples, seq_len=seq_len)
 

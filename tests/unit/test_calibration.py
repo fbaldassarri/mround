@@ -24,14 +24,17 @@ from mround.pipeline.calibration import (
     DEFAULT_CORPUS,
     DEFAULT_SEED,
     KNOWN_CORPORA,
+    STAGGER_LIMIT,
     Packing,
     _is_degenerate,
     _iter_documents,
     _pack,
     _select,
+    _stagger,
     _truncating_encoder,
     build_calibration_set,
     content_hash,
+    default_packing,
 )
 
 if TYPE_CHECKING:
@@ -118,6 +121,85 @@ class TestPacking:
         assert source.pulled == 1
 
 
+class TestStaggering:
+    """Every other sequence started inside its document, without its first token (D-079)."""
+
+    BOS = 0
+
+    def _documents(self, lengths: list[int]) -> list[list[int]]:
+        # Each document opens with the token and runs on with ids of its own.
+        return [
+            [self.BOS, *range(1000 * (index + 1), 1000 * (index + 1) + length - 1)]
+            for index, length in enumerate(lengths)
+        ]
+
+    def test_the_even_sequences_are_the_default_s_and_the_odd_ones_start_inside(self) -> None:
+        documents = self._documents([200] * 6)
+        staggered = _stagger(documents, n_samples=6, seq_len=16, bos=self.BOS, seed=42)
+        assert staggered[0::2] == _select(documents, n_samples=6, seq_len=16)[0::2]
+        for document, sample in zip(documents[1::2], staggered[1::2], strict=True):
+            assert self.BOS not in sample
+            start = document.index(sample[0])
+            # One to the limit tokens past the one the document opens with.
+            assert 2 <= start <= STAGGER_LIMIT + 1
+            assert sample == document[start : start + 16]
+
+    def test_a_document_too_short_to_start_inside_is_passed_over(self) -> None:
+        # The second holds fifteen tokens after its first: no start leaves
+        # sixteen, so the third takes the odd place, as a short document is
+        # passed over by the default rule.
+        documents = self._documents([200, 16, 200])
+        staggered = _stagger(documents, n_samples=2, seq_len=16, bos=self.BOS, seed=42)
+        assert len(staggered) == 2
+        assert staggered[1][0] // 1000 == 3
+
+    def test_the_seed_fixes_where_they_start(self) -> None:
+        documents = self._documents([200] * 40)
+
+        def starts(seed: int) -> list[int]:
+            made = _stagger(documents, n_samples=40, seq_len=16, bos=self.BOS, seed=seed)
+            return [sample[0] % 1000 for sample in made[1::2]]
+
+        assert starts(42) == starts(42)
+        assert starts(42) != starts(7)
+        assert len(set(starts(42))) > 1
+
+    def test_without_a_first_token_the_odd_ones_still_start_inside(self) -> None:
+        documents = [
+            list(range(1000 * (index + 1), 1000 * (index + 1) + 200)) for index in range(4)
+        ]
+        staggered = _stagger(documents, n_samples=4, seq_len=16, bos=None, seed=42)
+        assert staggered[0] == documents[0][:16]
+        assert 1 <= documents[1].index(staggered[1][0]) <= STAGGER_LIMIT
+
+    def test_a_degenerate_sequence_is_dropped(self) -> None:
+        documents = [[self.BOS, *[5] * 199], *self._documents([200, 200])]
+        staggered = _stagger(documents, n_samples=2, seq_len=16, bos=self.BOS, seed=42)
+        assert all(5 not in sample for sample in staggered)
+
+    @pytest.mark.needs_mlx
+    def test_the_builder_takes_the_mode_by_name_and_hashes_it_apart(self, tmp_path: Path) -> None:
+        pytest.importorskip("mlx.core", reason="build_calibration_set produces MLX arrays")
+        target = tmp_path / "corpus.txt"
+        target.write_text("the quick brown fox jumps over the lazy dog", encoding="utf-8")
+
+        def built(packing: Any) -> Any:
+            return build_calibration_set(
+                TruncatingTokenizer(),
+                source=str(target),
+                n_samples=1,
+                seq_len=4,
+                batch_size=1,
+                packing=packing,
+            )
+
+        # One document, so one sequence, the even one: the default's tokens.
+        staggered, filtered = built("staggered"), built(Packing.FILTER)
+        assert staggered.packing is Packing.STAGGERED
+        assert staggered.batches[0].tolist() == filtered.batches[0].tolist()
+        assert staggered.content_hash != filtered.content_hash
+
+
 class TestSentinelReservation:
     """Room for the sentinels is reserved per sequence, not accumulated.
 
@@ -200,6 +282,7 @@ class TestContentHash:
             ([[1, 2]], "a", Packing.FILTER, 2, 0),
             ([[1, 2], [3, 4]], "b", Packing.FILTER, 2, 0),
             ([[1, 2], [3, 4]], "a", Packing.CONCAT, 2, 0),
+            ([[1, 2], [3, 4]], "a", Packing.STAGGERED, 2, 0),
             ([[1, 2], [3, 4]], "a", Packing.FILTER, 2, 1),
         ],
     )
@@ -273,6 +356,52 @@ class TruncatingTokenizer:
         ids = [ord(character) for character in text]
         limit = kwargs.get("max_length")
         return ids[:limit] if kwargs.get("truncation") and limit else ids
+
+
+class OpeningTokenizer(TruncatingTokenizer):
+    """One that puts its beginning of sequence token before every text, as Llama's does."""
+
+    bos_token_id = 1
+
+    def encode(self, text: str, **kwargs: Any) -> list[int]:
+        """The token, then one per character."""
+        return [self.bos_token_id, *super().encode(text, **kwargs)]
+
+
+class TestDefaultPacking:
+    """Staggered where every text opens with the beginning of sequence token (D-082)."""
+
+    def test_a_tokenizer_that_opens_every_text_is_staggered(self) -> None:
+        assert default_packing(OpeningTokenizer()) is Packing.STAGGERED
+
+    def test_one_with_no_such_token_keeps_the_reference_s_rule(self) -> None:
+        # Qwen2.5's kind: no beginning of sequence token at all.
+        assert default_packing(TruncatingTokenizer()) is Packing.FILTER
+        assert default_packing(PlainTokenizer()) is Packing.FILTER
+
+    def test_one_that_names_the_token_but_does_not_put_it_first_keeps_it_too(self) -> None:
+        # GPT-2's kind: a beginning of sequence id, its end of text, never
+        # put before a text by encode. Here the id is even the first probe's
+        # first token, which the second probe does not open on.
+        named = TruncatingTokenizer()
+        named.bos_token_id = ord("C")  # type: ignore[attr-defined]
+        assert default_packing(named) is Packing.FILTER
+        opening = OpeningTokenizer()
+        opening.bos_token_id = None  # type: ignore[assignment]
+        assert default_packing(opening) is Packing.FILTER
+
+    def test_the_rule_reads_what_the_staggering_strips(self) -> None:
+        # The default staggers exactly the tokenizers whose documents
+        # _stagger finds the token at the head of, and no other.
+        for tokenizer in (OpeningTokenizer(), TruncatingTokenizer()):
+            document = list(tokenizer.encode("x" * 300))
+            bos = getattr(tokenizer, "bos_token_id", None)
+            strips = bos is not None and document[0] == bos
+            assert (default_packing(tokenizer) is Packing.STAGGERED) is strips
+
+    def test_a_tokenizer_with_no_encode_is_refused(self) -> None:
+        with pytest.raises(CalibrationError, match="no callable encode"):
+            default_packing(object())
 
 
 class TestEncoderDetection:

@@ -335,7 +335,7 @@ class RunShape:
         scoring_samples: int | None = None,
         scoring_seq_len: int | None = None,
         scoring_batch_size: int | None = None,
-        dense_remainder: bool = False,
+        dense_remainder: bool | None = None,
     ) -> RunShape:
         """The shape of a run with these settings, resolved as the run resolves them.
 
@@ -348,7 +348,10 @@ class RunShape:
             scoring_seq_len: As :func:`mround.api.quantize` takes it.
             scoring_batch_size: As :func:`mround.api.quantize` takes it, or
                 ``None`` for the batch the scoring budget derives.
-            dense_remainder: As :func:`mround.api.quantize` takes it.
+            dense_remainder: As :func:`mround.api.quantize` takes it, and
+                resolved as it resolves it: ``None`` keeps the tensors outside
+                the blocks dense in a uniform run and rounds them in a mixed
+                one (MEMORY.md D-080).
         """
         widths = sorted({int(width) for width in candidate_bits or ()})
         samples = SENSITIVITY_SAMPLES if scoring_samples is None else int(scoring_samples)
@@ -371,7 +374,7 @@ class RunShape:
             candidate_widths=max(1, len(widths)),
             scoring_sequences=batch,
             scoring_seq_len=sequence,
-            dense_remainder=dense_remainder,
+            dense_remainder=not widths if dense_remainder is None else bool(dense_remainder),
         )
 
     def with_micro_batches(self, pieces: int) -> RunShape:

@@ -64,33 +64,71 @@ the rows on either side of that boundary prove it: they report the same model's
 original perplexity as the same seventeen significant figures, which two
 different token counts could not produce.
 
-**Zero shot task accuracy** has been measured on seven tables so far, all on
-Qwen2.5-0.5B-Instruct and all below: the 4 bit one with its group size pair, the
-mixed 2.5 ones against each of the reference's two tunings, and the 2 bit ones
-against each, on MRound's current checkpoints and on those of its earlier rate.
-Against its default tuning the suite shows the perplexity lead clearly at 2
-bits, equivocally at mixed 2.5, and not at 4 bits, where the perplexity itself
-calls a tie; against its own SignRound v2 tuning it puts MRound 0.13 points
-ahead at 2 bits on the current checkpoints, behind on two seeds of three, where
-those of the earlier rate were 0.49 ahead on every seed, and 0.10 ahead at mixed
-2.5. The suite is the reference implementation's own default less wikitext:
-twelve tasks through `lm_eval` 0.4.12's task definitions, full sets, zero shot,
-with `acc` the headline on every task. One evaluator, MRound's, scores the
-original and both checkpoints in one process, each after reproducing its row's
-perplexity to a millionth. It was checked against `lm_eval`'s own evaluator on
-the same documents before any number was recorded (`scripts/check_zeroshot.py`,
-whose output is not a ledger row): run on the Mac's CPU against `lm_eval` in
-float64, every request agreed to 2.2e-4 nats and every right or wrong call was
-identical (twenty documents a task on SmolLM2-135M-Instruct, five on
-Qwen2.5-0.5B-Instruct). The recorded scores ran on the Apple GPU, as every
-perplexity here does, where MLX's float32 matrix product takes its inputs at
-about float16's precision. The same check run there moved each request by about
-a hundredth of a nat and changed two of its 1,800 calls, both between answers
-within two thousandths of a nat of each other; at that rate the noise moves a
-task's accuracy by much less than the task's standard error, and it is stated
-here rather than removed. It is not a draw between runs: the original model,
-scored again beside each of the twenty comparisons, gave the same figures to the
-last digit every time.
+**Zero shot task accuracy** has been measured on thirteen comparisons so far,
+all on Qwen2.5-0.5B-Instruct and all below: the 4 bit table with its group size
+pair, the mixed 2.5 tables against each of the reference's two tunings, the 2
+bit ones against each, on MRound's current checkpoints and on those of its
+earlier rate, the 8 and 3 bit rows against round-to-nearest and against the
+reference, and the 4 bit row against GPTQ and against AWQ. Against its default
+tuning the suite shows the perplexity lead
+clearly at 2 bits, equivocally at mixed 2.5, and not at 4 bits, where the
+perplexity itself calls a tie; against its own SignRound v2 tuning it puts
+MRound 0.13 points ahead at 2 bits on the current checkpoints, behind on two
+seeds of three, where those of the earlier rate were 0.49 ahead on every seed,
+and 0.10 ahead at mixed 2.5; against the reference's default tuning at 8 and 3
+bits it calls 8 bits a tie and puts MRound 0.72 points ahead at 3 bits, and
+against round-to-nearest 5.50 points ahead there; at 4 bits it puts MRound 0.56
+points ahead of GPTQ and 1.26 ahead of AWQ. The suite is the reference
+implementation's own default less wikitext: twelve tasks through `lm_eval`
+0.4.12's task definitions, full sets, zero shot, with `acc` the headline on
+every task. One evaluator, MRound's, scores the original and both checkpoints in
+one process, each after reproducing its row's perplexity to a millionth. It was
+checked against `lm_eval`'s own evaluator on the same documents before any
+number was recorded (`scripts/check_zeroshot.py`, whose output is not a ledger
+row): run on the Mac's CPU against `lm_eval` in float64, every request agreed to
+2.2e-4 nats and every right or wrong call was identical (twenty documents a task
+on SmolLM2-135M-Instruct, five on Qwen2.5-0.5B-Instruct). The recorded scores
+ran on the Apple GPU, as every perplexity here does, where MLX's float32 matrix
+product takes its inputs at about float16's precision. The same check run there
+moved each request by about a hundredth of a nat and changed two of its 1,800
+calls, both between answers within two thousandths of a nat of each other; at
+that rate the noise moves a task's accuracy by much less than the task's
+standard error, and it is stated here rather than removed. It is not a draw
+between runs: the original model, scored again in each of the 28 zero shot
+rows, gave the same figures to the last digit every time.
+
+**Against published accuracies.** The evaluator's figures for the unquantized
+Qwen2.5-0.5B-Instruct, the original arm of every zero shot row here, can be set
+against those the reference's authors publish for the same model in BF16,
+through the reference's own evaluation command (`auto-round --eval`, batch size
+16), on the model card of `Intel/Qwen2.5-0.5B-Instruct-int4-inc` (revision
+5b69de7, 2024-10-10, which names `lm_eval` 0.4.4). On the ten tasks both list,
+MRound's evaluator lands within 0.24 points of every published figure, at most
+0.17 of the task's own standard error and 0.08 points apart on average. A later
+card made with the same tool for the same model
+(`OPEA/Qwen2.5-0.5B-Instruct-int4-sym-inc`, revision 7022cf9, `lm_eval` 0.4.5)
+differs from the first by 0.20 points on average and by up to 0.63, and from
+MRound's evaluator by 0.18 and up to 0.60. The unquantized model's accuracy is
+reproduced within the spread of the published figures themselves (accuracy in
+percent; the ledger row is 239, whose original arm every zero shot row of this
+model repeats):
+
+| task | MRound's evaluator | Intel's card | the later card |
+|---|---|---|---|
+| LAMBADA | 50.09 | 50.15 | 49.68 |
+| HellaSwag | 40.59 | 40.64 | 40.62 |
+| Winogrande | 55.80 | 56.04 | 55.41 |
+| PIQA | 70.40 | 70.35 | 70.51 |
+| MMLU | 45.84 | 45.87 | 45.82 |
+| TruthfulQA MC1 | 26.81 | 26.93 | 26.93 |
+| OpenBookQA | 24.00 | 24.00 | 24.00 |
+| BoolQ | 67.89 | 67.98 | 67.83 |
+| ARC Easy | 65.57 | 65.57 | 65.66 |
+| ARC Challenge | 30.80 | 30.63 | 30.20 |
+
+An earlier revision of Intel's card (c703901, which named `lm_eval` 0.4.2) lists
+the same ten figures and TruthfulQA MC2 as well, 41.83 against the evaluator's
+41.82; neither card lists RTE.
 
 **Both sides quantize the same tensors.** The reference leaves the language
 model head at full precision. On a model that ties its embedding to its head,
@@ -341,8 +379,11 @@ three seeds on one named setup where the claim depends on it.
 |---|---|---|---|---|---|---|
 | Qwen2.5-0.5B-Instruct | 14.3248 | 15.2197 | 15.0260 | -1.27 percent | +2.43 percent | row 95 |
 | SmolLM2-135M-Instruct | 17.5077 | 22.1758 | 18.9400 | **-14.59 percent** | +3.00 percent | row 54 |
+| Qwen2.5-1.5B-Instruct, three seeds | 9.6651 | 10.1388 | 10.0810 | -0.57 percent | +3.53 percent | rows 245, 250 and 251 |
+| Qwen2.5-3B-Instruct | 8.5719 | 8.8470 | 8.8948 | +0.54 percent | +4.14 percent | row 246 |
+| Qwen2.5-7B-Instruct | 7.3308 | 7.5636 | 7.5829 | +0.25 percent | +3.61 percent | row 247 |
 
-At 4 bits on the larger model the margin is the size of the reference's own
+At 4 bits on Qwen2.5-0.5B-Instruct the margin is the size of the reference's own
 spread, and its sign depends on what is held equal. MRound is 1.27 percent ahead
 at the same group size and 0.50 percent behind at the same bytes (the group size
 table below), while the reference's own four productions of this configuration
@@ -359,13 +400,44 @@ comparison gave the same three figures (row 233), so the row stands for the tree
 as it is. On the smaller model, where 4 bits is a harder ask relative to the
 model's capacity, MRound is ahead by 14.59 percent.
 
-**Above half a billion parameters, against round-to-nearest only.** No reference
-arm exists at 4 bits above half a billion parameters, so Qwen2.5-1.5B-Instruct,
-Qwen2.5-3B-Instruct and Qwen2.5-7B-Instruct were set against round-to-nearest at
-the same width, group size and coverage, which rounds the same tensors with
-nothing learned, all three arms scored by the evaluator of the tables here (seed
-42, the tensors outside the block stack dense, the 7B with every step in four
-pieces). Row 95's checkpoint went through the same comparison:
+**From 1.5 to 7 billion parameters.** The reference's arms at these sizes ran
+its default tuning under auto-round 0.15.0 on the Linux machine's integrated
+GPU, in bfloat16 under autocast and uncompiled, as its 2 bit arms at these sizes
+did, and at seed 42 each was scored against the MRound checkpoint of the
+round-to-nearest table below (rows 245 to 247). On that seed the reference is
+0.23, 0.54 and 0.25 percent ahead, each inside the 1.17 percent its own
+productions span at half a billion parameters, so each row is a tie by the
+reading above. The sign was the same at all three sizes, where at half a billion
+parameters it is MRound's, and one seed a side could not say whether that was a
+draw or a gap, so both sides ran seeds 43 and 44 at 1.5 billion, the cheapest of
+the three, under a rule set before the runs: a gap if the reference's mean over
+the three seeds led MRound's by more than the larger of the two sides' own
+spreads over them. It does not lead at all:
+
+| seed | reference | MRound | MRound against it | ledger |
+|---|---|---|---|---|
+| 42 | 10.0821 | 10.1055 | +0.23 percent | row 245 |
+| 43 | 10.1821 | 10.0793 | -1.01 percent | row 250 |
+| 44 | 10.1521 | 10.0582 | -0.92 percent | row 251 |
+| mean | 10.1388 | 10.0810 | -0.57 percent | |
+
+MRound is ahead on two seeds of three and 0.57 percent ahead on the means, which
+is inside the reference's own spread over the three seeds, 0.99 percent
+(MRound's spans 0.47): a tie, read from either side, with the ranges
+overlapping. Seed 42, the draw the three rows rested on, was the reference's
+best and MRound's worst. MRound's seed 42 arm is the tree of 2026-11-12 and its
+seeds 43 and 44 the tree of 2026-11-17, which differ on a run's path only in
+what the rule for time prints and records; its two new runs took 8,092 and
+8,134 s, the reference's 11,059 and 11,061. At 3 and 7 billion one seed a side
+stands, each a tie by the same reading. The reference takes back little at 7
+billion as well: 24.7 percent of round-to-nearest's loss over the original,
+against MRound's 18.5, so the small share there is the model's.
+
+**Against round-to-nearest.** The four Qwen2.5 MRound checkpoints of the table
+above were also set against round-to-nearest at the same width, group size and
+coverage, which rounds the same tensors with nothing learned, all three arms
+scored by the evaluator of the tables here (seed 42, the tensors outside the
+block stack dense, the 7B with every step in four pieces):
 
 | model | original | round-to-nearest | MRound | MRound against it | its loss taken back | ledger |
 |---|---|---|---|---|---|---|
@@ -381,12 +453,12 @@ percent; round-to-nearest's does not, 19.07, 10.82, 11.78 and 4.22, and the
 share follows it rather than the size, so the small share at 7 billion reads as
 a model that leaves 4 bits less to take back. Every MRound checkpoint started
 from searched scales, as every MRound arm here does, so each gap holds the scale
-search as well as the tuning. This states no bar, which is the reference's own
-result, and no arm of the reference exists at these sizes and this width:
-whether it takes back more is open. The runs took 4,465, 10,410, 21,643 and
-57,008 s on a 32 GB Mac, the 0.5B run 24 percent longer than the same checkpoint
-took in September, which says how much the machine itself varies, and peaked at
-11.49, 14.25, 20.07 and 28.84 GB (rows 233 to 236 and 232).
+search as well as the tuning. The reference's seed 42 arms take back 67.2, 60.1,
+72.7 and 24.7 percent of the same losses, and at 1.5 billion its mean over three
+seeds takes back 54.7 percent, MRound's 60.2. The runs took 4,465, 10,410,
+21,643 and 57,008 s on a 32 GB Mac, the 0.5B run 24 percent longer than the same
+checkpoint took in September, which says how much the machine itself varies, and
+peaked at 11.49, 14.25, 20.07 and 28.84 GB (rows 233 to 236 and 232).
 
 **Group size.** Every other row in this document is at group size 64. The
 reference's own default is 128, so both sides were run at both on
@@ -460,6 +532,50 @@ perplexity still favors MRound at 128, 13.42 against 15.07. One task moved a
 long way between the two group sizes: MRound's difference on ARC Easy went
 from +1.18 points at 64 to -2.99 at 128, so a swing of several points on one
 task between two checkpoints is not confined to low widths.
+
+**Against GPTQ and AWQ.** The reference is the bar because it implements the
+method MRound implements, which says nothing about where that method sits among
+the quantizers people use. To place it at one point, the 4 bit
+Qwen2.5-0.5B-Instruct checkpoint of row 95, to the byte, was set against GPTQ
+and AWQ as `mlx-lm` 0.32.2 implements them, the implementations a Mac user has.
+Both were tuned on the very tokens MRound's checkpoint was tuned on, 128
+sequences of 2,048 tokens checked by content hash, quantize the same 168 layers
+at 4 bits and group size 64 with the embedding dense, and hold the same bytes
+on disk; each was scored with the original and MRound's checkpoint, in one
+process, by the evaluator of the tables here:
+
+| method | original | it | MRound | MRound against it | its loss taken back | mean accuracy, it and MRound | ledger |
+|---|---|---|---|---|---|---|---|
+| GPTQ | 14.3248 | 15.3502 | 15.0260 | -2.11 percent | 62.5 percent | 46.87 and 47.42 | rows 257 and 258 |
+| AWQ | 14.3248 | 15.8255 | 15.0260 | -5.05 percent | 45.1 percent | 46.17 and 47.42 | rows 255 and 259 |
+
+The share taken back is of round-to-nearest's loss over the original (17.0562,
+row 234), as in the table against round-to-nearest above, where MRound takes
+back 74.3 percent and the reference 67.2: at this point the method is ahead of
+both other methods, and MRound's implementation of it furthest. The task suite
+gives the same order, the reference and MRound 0.16 points apart (row 97) and
+both ahead of GPTQ and AWQ, MRound on ten of the twelve tasks against GPTQ and
+nine against AWQ. Past two of MRound's standard errors, MRound leads GPTQ on
+LAMBADA by 4.27 points and trails it on RTE, a task of 277 examples, by 6.86,
+and leads AWQ on ARC Easy by 4.46 and on RTE by 6.86. AWQ is 1.13 points ahead
+of MRound on LAMBADA, whose own perplexity orders the three the same way: 12.95
+for AWQ, 13.58 for MRound and 16.93 for GPTQ, against 11.73 for the original.
+The original's accuracies and MRound's came out exactly as in row 97, to the
+last digit.
+
+Three things qualify it. Both methods ran their library's own settings, and
+both round with a free bias per group where MRound's symmetric scheme ties it
+to the scale, so at the same bytes theirs is the more expressive format. It is
+one model, one width and one calibration draw a side. And GPTQ ran on the model
+cast to float32, and was stored back in bfloat16: as `mlx-lm` ships it, it forms
+each batch's Hessian product in the model's bfloat16, and on this model five of
+its 168 damped Hessians then have no Cholesky factor, the five layers whose
+scales came out not a number in the first arm (row 254, retracted by row 256),
+where in float32 none of the 168 has so much as a negative eigenvalue. GPTQ's
+own reference code forms those products in float32. Nor is it a comparison of
+cost: GPTQ took 221 s and AWQ 910 s on the 32 GB Mac where MRound's checkpoint
+took 4,465 s, and they peaked at 19.15 and 25.53 GB where MRound peaked at
+11.49.
 
 ## Uniform 2 bits
 
@@ -855,13 +971,51 @@ method MRound implements, and holds on every seed to 7 billion. The caveat on
 every number in this document stands either way: they come from models of seven
 billion parameters or fewer, the largest at 2 bits only.
 
-## Uniform 8 and 3 bits, against round-to-nearest only
+## Uniform 8 and 3 bits
 
-No reference arm exists at either width, so Qwen2.5-0.5B-Instruct at 8 and 3
-bits was set against round-to-nearest at the same width, group size 64 and
-coverage, as the larger models at 4 bits are above, every arm scored by the
-evaluator of the tables here (seed 42, the tensors outside the block stack
-dense). Its 4 bit checkpoint went through the same comparison:
+| width | original | reference | MRound | MRound against it | size | ledger |
+|---|---|---|---|---|---|---|
+| 8 bits | 14.3248 | 14.3261 | 14.3246 | -0.01 percent | +1.75 percent | row 243 |
+| 3 bits, three seeds | 14.3248 | 18.6983 | 17.8438 | **-4.57 percent** | +2.69 percent | rows 244, 252 and 253 |
+
+Qwen2.5-0.5B-Instruct, the reference's default tuning under auto-round 0.15.0 on
+the Linux machine's integrated GPU, as at 4 bits from 1.5 billion parameters up:
+seed 42 at 8 bits, and the means of seeds 42, 43 and 44 a side at 3. At 8 bits
+there is nothing to choose: the reference lands 0.01 percent above the original,
+MRound 0.001 percent below it, and round-to-nearest, below, 0.02 percent below
+it. At 3 bits MRound is ahead by more than either side's own spread. On seed 42
+alone it was 1.52 percent ahead, past the 1.17 percent the reference's own 4 bit
+productions span at this size but with the reference's own spread at 3 bits
+unmeasured, and at 4 bits on 1.5 billion a reading on one seed a side had just
+turned over once both sides had three (Uniform 4 bits, above). So both sides ran
+seeds 43 and 44 under a rule set before the runs: a win if MRound's mean over the
+three seeds led the reference's by more than the larger of the two sides' own
+spreads over them. It does:
+
+| seed | reference | MRound | MRound against it | ledger |
+|---|---|---|---|---|
+| 42 | 18.4077 | 18.1285 | -1.52 percent | row 244 |
+| 43 | 18.5941 | 17.5679 | -5.52 percent | row 252 |
+| 44 | 19.0930 | 17.8350 | -6.59 percent | row 253 |
+| **mean** | **18.6983** | **17.8438** | **-4.57 percent** | |
+
+MRound is 4.57 percent ahead on the means and ahead on every seed, past the
+reference's own spread over the three seeds, 3.72 percent (MRound's spans 3.19),
+and the ranges are apart: MRound's worst draw is better than the reference's
+best. Seed 42 was again the reference's best draw and MRound's worst, as at 4
+bits on 1.5 billion, so the one seed reading showed a third of the lead. On the
+means the reference takes back 83.9 percent of round-to-nearest's loss over the
+original and MRound 87.1 (85.0 and 86.0 on seed 42). MRound's seed 42 arm is the
+tree of 2026-11-13 and its seeds 43 and 44 the tree of 2026-11-18, which differ
+in the version string and in docstrings alone; its two new runs took 4,170 and
+4,705 s, the reference's 4,993 and 4,991. It is one model: 3 bits has not been
+set against the reference on another.
+
+**Against round-to-nearest.** Both widths were set against round-to-nearest at
+the same width, group size 64 and coverage, as the larger models at 4 bits are
+above, every arm scored by the evaluator of the tables here (seed 42, the
+tensors outside the block stack dense). The 4 bit checkpoint went through the
+same comparison:
 
 | width | original | round-to-nearest | MRound | MRound against it | its loss taken back | ledger |
 |---|---|---|---|---|---|---|
@@ -877,9 +1031,74 @@ an hour's work (4,554 s) where round-to-nearest took 8 s. At 3 bits
 round-to-nearest loses 190 percent of the original's perplexity and MRound 26.6,
 taking back 86.0 percent of the loss, more than at 4 bits: the narrower the
 width, the more there is to take back. Both MRound checkpoints started from
-searched scales, so each gap holds the scale search as well as the tuning. This
-states no bar, which is the reference's own result, and no arm of the reference
-exists at these widths. The zero shot task suite on both rows is next.
+searched scales, so each gap holds the scale search as well as the tuning.
+
+**Zero shot tasks.** The same checkpoints through the twelve task suite (rows
+239 and 240, scored on the Apple GPU as described above, with round-to-nearest
+in the reference's place), accuracy in percent, the last column taken before
+rounding:
+
+| task | original | round-to-nearest, 8 bits | MRound, 8 bits | round-to-nearest, 3 bits | MRound, 3 bits | MRound against it, 3 bits |
+|---|---|---|---|---|---|---|
+| mean of the twelve | 48.42 | 48.52 | 48.54 | 39.92 | 45.42 | +5.50 points |
+| LAMBADA | 50.09 | 50.11 | 50.07 | 19.10 | 41.67 | +22.57 |
+| ARC Easy | 65.57 | 65.45 | 65.82 | 49.33 | 62.58 | +13.26 |
+| MMLU | 45.84 | 45.88 | 45.79 | 32.40 | 40.10 | +7.70 |
+| RTE | 61.37 | 61.37 | 62.45 | 48.38 | 54.51 | +6.14 |
+| PIQA | 70.40 | 70.84 | 70.24 | 64.04 | 68.88 | +4.84 |
+| BoolQ | 67.89 | 67.77 | 67.71 | 61.59 | 65.63 | +4.04 |
+| TruthfulQA MC1 | 26.81 | 27.17 | 27.05 | 23.75 | 27.05 | +3.30 |
+| HellaSwag | 40.59 | 40.51 | 40.60 | 34.23 | 37.00 | +2.78 |
+| ARC Challenge | 30.80 | 30.80 | 30.63 | 26.11 | 28.33 | +2.22 |
+| Winogrande | 55.80 | 56.20 | 56.59 | 54.14 | 55.33 | +1.18 |
+| OpenBookQA | 24.00 | 24.20 | 23.60 | 21.00 | 21.00 | 0.00 |
+| TruthfulQA MC2 | 41.82 | 41.94 | 41.89 | 44.98 | 42.97 | -2.02 |
+
+At 8 bits the suite agrees with the perplexity: there is nothing to take back.
+Both quantized checkpoints sit a tenth of a point above the original on the
+mean, MRound 0.02 points above round-to-nearest, and no task moves between them
+by more than 0.56 of MRound's own standard error. At 3 bits MRound is 5.50
+points ahead, taking back 64.7 percent of round-to-nearest's loss on the mean,
+where the perplexity says 86.0: it is ahead on ten tasks, eight of them by more
+than two of its standard errors, level on OpenBookQA, and behind on TruthfulQA
+MC2 by 1.4 of them, the one task on which round-to-nearest scores above the
+original itself. LAMBADA, which scores the prediction of a passage's last word,
+moves most: round-to-nearest loses 31.0 of the original's 50.1 points and MRound
+8.4, and on LAMBADA's own perplexity round-to-nearest scores 128.99 against the
+original's 11.73 and MRound's 19.54. The suite was run twice, a day apart, and
+the second run (rows 241 and 242) gave every figure of the first to the last
+digit.
+
+**Against the reference on the tasks.** The suite on rows 243 and 244 (rows 248
+and 249), seed 42 alone, scores the reference's checkpoints beside the same
+original and MRound arms, which repeat rows 239 and 240 to the last digit;
+accuracy in percent, MRound's differences taken before rounding:
+
+| task | reference, 8 bits | MRound against it, 8 bits | reference, 3 bits | MRound against it, 3 bits |
+|---|---|---|---|---|
+| mean of the twelve | 48.32 | +0.22 points | 44.70 | +0.72 points |
+| BoolQ | 68.01 | -0.31 | 56.97 | +8.65 |
+| MMLU | 45.74 | +0.05 | 37.30 | +2.81 |
+| LAMBADA | 50.18 | -0.12 | 39.61 | +2.06 |
+| PIQA | 70.40 | -0.16 | 67.25 | +1.63 |
+| ARC Challenge | 30.80 | -0.17 | 27.56 | +0.77 |
+| ARC Easy | 65.45 | +0.38 | 62.25 | +0.34 |
+| Winogrande | 56.12 | +0.47 | 55.25 | +0.08 |
+| HellaSwag | 40.62 | -0.02 | 36.98 | +0.02 |
+| OpenBookQA | 23.80 | -0.20 | 22.40 | -1.40 |
+| TruthfulQA MC2 | 41.81 | +0.07 | 44.39 | -1.43 |
+| TruthfulQA MC1 | 26.93 | +0.12 | 28.64 | -1.59 |
+| RTE | 59.93 | +2.53 | 57.76 | -3.25 |
+
+At 8 bits a tie: MRound is 0.22 points ahead on the mean, six tasks each way,
+none by more than 0.87 of MRound's standard error. At 3 bits MRound is 0.72
+points ahead on the mean, 45.42 against 44.70, and takes back 64.7 percent of
+round-to-nearest's loss on it where the reference takes back 56.2. It is ahead
+on eight tasks, three of them by more than two standard errors (BoolQ by 8.65
+points, MMLU by 2.81 and LAMBADA by 2.06), and behind on four, none by more than
+1.1 standard errors, two of them the TruthfulQA tasks, on which the reference,
+like round-to-nearest, scores above the original. On LAMBADA's own perplexity
+the reference scores 20.84 at 3 bits against MRound's 19.54.
 
 ## Mixed precision at an average of 2.5 bits
 
@@ -1275,16 +1494,93 @@ Qwen2.5-0.5B-Instruct (9.92 at 1.5 billion and 2.24 at 3 billion), against 2.5
 percent at mixed 2.5, which is why this document quotes the per seed ratios and
 their range beside the ratio of the means at 2 bits.
 
+## Nineteen model families at the defaults
+
+To say which models MRound handles, one small current dense member of each of
+nineteen families, each from its official repository, was quantized by `mround
+quantize`'s own defaults: 4 bits, group size 64, symmetric, the scale from the
+observed range, the embeddings and an untied output head kept at the model's
+own precision, 128 calibration sequences of 2,048 tokens (GPT-2's 1,024, its
+positions) and 200 steps a block. Each is set against round-to-nearest at the
+same scheme and coverage, nothing learned, and against the original, all three
+at float32 on 65,536 tokens of WikiText-2 in windows of the member's length.
+Every checkpoint was then loaded by stock `mlx-lm` 0.31.3 and generated from,
+an instruction model through its chat template.
+
+| model | architecture | sequences | original | round-to-nearest | MRound | MRound against round-to-nearest | bits per weight | hours | peak GB | row |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `meta-llama/Llama-3.2-1B-Instruct` | llama | staggered | 13.718 | 16.462 | 14.613 | -11.23% | 6.94 | 1.81 | 23.3 | 304 |
+| `Qwen/Qwen2.5-0.5B-Instruct` | qwen2 | filter | 14.325 | 17.056 | 15.120 | -11.35% | 7.67 | 0.92 | 10.4 | 288 |
+| `Qwen/Qwen3-0.6B` | qwen3 | filter | 21.144 | 25.703 | 22.473 | -12.57% | 7.50 | 1.14 | 12.1 | 291 |
+| `Qwen/Qwen3.5-0.8B` | qwen3_5 | filter | 17.379 | 20.479 | 18.368 | -10.31% | 8.39 | 1.70 | 14.5 | 289 |
+| `google/gemma-3-1b-it` | gemma3_text | staggered | 28.868 | 35.630 | 30.045 | -15.67% | 7.97 | 1.27 | 10.5 | 313 |
+| `microsoft/Phi-4-mini-instruct` | phi3 | filter | 9.663 | 10.850 | 10.032 | -7.54% | 6.34 | 5.09 | 29.6 | 301 |
+| `mistralai/Ministral-3-3B-Instruct-2512-BF16` | mistral3 | staggered | 8.531 | 9.089 | 8.751 | -3.72% | 5.85 | 4.99 | 22.4 | 321 |
+| `HuggingFaceTB/SmolLM3-3B` | smollm3 | filter | 9.120 | 9.729 | 9.379 | -3.61% | 5.48 | 4.18 | 19.9 | 300 |
+| `allenai/OLMo-2-0425-1B-Instruct` | olmo2 | filter | 13.289 | 14.907 | 13.859 | -7.03% | 7.68 | 1.50 | 17.4 | 294 |
+| `ibm-granite/granite-3.3-2b-instruct` | granite | filter | 8.254 | 8.566 | 8.638 | +0.84% | 4.96 | 4.62 | 24.5 | 299 |
+| `LGAI-EXAONE/EXAONE-4.0-1.2B` | exaone4 | filter | 57.604 | 63.276 | 57.215 | -9.58% | 6.39 | 2.54 | 22.1 | 295 |
+| `baidu/ERNIE-4.5-0.3B-PT` | ernie4_5 | filter | 15.676 | 20.508 | 17.149 | -16.38% | 7.88 | 0.72 | 11.3 | 286 |
+| `tencent/Hunyuan-0.5B-Instruct` | hunyuan_v1_dense | filter | 2,337.94 | 2,895.19 | 2,384.79 | -17.63% | 7.14 | 1.05 | 12.1 | 290 |
+| `internlm/internlm2_5-1_8b-chat` | internlm2 | staggered | 21.263 | 33.746 | 22.097 | -34.52% | 6.81 | 2.38 | 18.3 | 317 |
+| `stabilityai/stablelm-2-1_6b-chat` | stablelm | filter | 16.163 | 18.512 | 17.028 | -8.01% | 11.75 | 2.40 | 23.3 | 296 |
+| `microsoft/phi-2` | phi | filter | 9.846 | 10.662 | 10.152 | -4.78% | 5.59 | 4.23 | 28.9 | 298 |
+| `LiquidAI/LFM2.5-350M` | lfm2 | staggered | 1,809.11 | 3,377.61 | 1,909.54 | -43.46% | 6.68 | 0.48 | 11.6 | 303 |
+| `openai-community/gpt2` | gpt2 | filter | 31.139 | 33.982 | 32.121 | -5.47% | 13.57 | 0.13 | 3.5 | 284 |
+| `EleutherAI/pythia-160m` | gpt_neox | filter | 27.940 | 46.000 | 30.646 | -33.38% | 9.98 | 0.34 | 8.7 | 285 |
+
+The sequences column says how the calibration corpus became sequences:
+`filter`, Intel AutoRound's, keeps each long document's opening tokens;
+`staggered` starts every other sequence a few tokens into its document without
+the beginning of sequence token, which is `quantize`'s default for the five
+tokenizers that put that token before every text. Calibrated only on sequences
+that open with it, Llama 3.2 1B lost one window of the evaluation in eight, at
+8.8 times round-to-nearest's perplexity there, and ended 22.6 percent behind
+round-to-nearest; staggered, it is 11.2 percent ahead, and the other four
+models of that kind are better staggered too, by 0.06 to 41.3 percent. On the
+fourteen whose tokenizer puts no such token, staggering moved MRound from 4.3
+percent better to 2.5 percent worse, six better and eight worse, so they keep
+AutoRound's sequences. Bits per weight are the whole checkpoint's: the kept
+embeddings and head make a small model with a large vocabulary store far more
+than 4.5, GPT-2 13.57 and Pythia 9.98. Hours are the tuning's and peak GB the
+run's, on a 32 GB MacBook Pro with M5; Ministral 3 ran each step in two pieces
+to fit.
+
+MRound is ahead of round-to-nearest on eighteen of the nineteen, by 3.61 to
+43.46 percent, and level on Granite 3.3 2B, 0.84 percent behind, inside the
+1.17 percent the reference's own 4 bit productions span on
+Qwen2.5-0.5B-Instruct. Two models are far from raw WikiText-2 whatever is done
+to them, LFM2.5 350M and Hunyuan 0.5B, whose originals score 1,809 and 2,338
+there, so their rows read against round-to-nearest rather than against the
+others. Qwen3.5's gated delta rule has no gradient as `mlx-lm` computes it, so
+MRound tunes through its chunked form. Gemma 4 is the twentieth family: it loads
+only from `mlx-lm` 0.32, and its blocks hand keys and values on to later
+blocks, which the block loop cannot carry yet.
+
+These rows have no reference arm and one calibration seed each. They say which
+architectures MRound quantizes and how far it moves each from round-to-nearest
+at 4 bits; the bar against the reference is in the tables above. The rules that
+predict memory and time miss on two of them: Qwen3.5 took 1.6 times the
+predicted time and 1.8 times the memory, and Phi-4-mini peaked at 29.6 GB
+against 27.5 predicted. `python scripts/support_matrix.py --stage table` prints
+this table from the ledger, and a test holds this copy to it.
+
 ## What these numbers do not show
 
-They are five models, of seven billion parameters at most, on one evaluation
-corpus, scored by perplexity, and seven tables of them by a zero shot task suite
-as well (the 4 bit one, the mixed 2.5 ones against each of the reference's two
-tunings, and the 2 bit ones against each, on MRound's current checkpoints and on
-those of its earlier rate, all on Qwen2.5-0.5B-Instruct); the other tables have
-not been through the suite yet, and on the seven that have, the suite confirms
-the perplexity lead clearly only at 2 bits against the reference's default
-tuning: against its own SignRound v2 tuning MRound is 0.13 points ahead there on
+Against the reference they are five models, of seven billion parameters at most,
+on one evaluation corpus, scored by perplexity, and thirteen comparisons of them
+by a zero shot task suite as well (the 4 bit table, the mixed 2.5 tables against
+each of the reference's two tunings, the 2 bit ones against each, on MRound's
+current checkpoints and on those of its earlier rate, the 8 and 3 bit rows
+against round-to-nearest and against the reference, and the 4 bit row against
+GPTQ and against AWQ, all on Qwen2.5-0.5B-Instruct); the nineteen families of
+the section above are set against round-to-nearest alone, on one seed each.
+Against methods other than the one MRound implements there is that one point, on
+one seed, so nothing here places the method among others at any other width or
+size; the other tables have not been through the suite yet, and on the nine
+against the reference that have, the suite confirms the perplexity lead clearly
+only at 2 bits against the reference's default tuning and at 3 bits on one seed
+a side: against its own SignRound v2 tuning MRound is 0.13 points ahead there on
 its current checkpoints, behind on two seeds of three (0.49 on those of its
 earlier rate, on every seed), and 0.10 at mixed 2.5. Outside six tables every
 reference arm ran AutoRound's default tuning, without the option that turns on
@@ -1309,22 +1605,24 @@ at 2 bits, so no margin here says how MRound compares with the reference's best
 configuration at low widths. The largest model measured is Qwen2.5-7B, against
 the reference at 2 bits only: MRound is 1.96 percent ahead of the reference's
 default tuning there and 2.05 ahead of its own SignRound v2 tuning, on every
-seed with the ranges overlapping; at 4 bits it has been set against
-round-to-nearest alone above half a billion parameters, 5.65, 7.17 and 0.75
-percent ahead at 1.5, 3 and 7 billion (rows 235, 236 and 232), which states no
-bar, and against the method MRound implements the lead shrinks as the model
-grows, so nothing here should be read as a claim about larger models, or about 4
-bits above half a billion parameters or mixed precision above three. MRound's
-default chooses its mixed precision scoring gradients by size, and the
-threshold, 2.5 billion weights in the scored layers, lies between the two models
-measured on either side of it, 0.36 and 2.77 billion, with nothing measured
-between them. At 1.5 billion MRound's block loop once used four fifths of the
-Mac it ran on at the standard recipe; the current tree's 2 bit runs peak at
-10.93, 14.14 and 20.07 GB from 0.5 to 3 billion parameters (rows 159, 165 and
-151) and at 28.84 GB at 7 billion with every step in four pieces (rows 171 and
-173), as its 4 bit run did, which took 57,008 s (row 232), on a 32 GB Mac, and a
-3B mixed 2.5 run peaked at 23.95 GB in its scoring pass in a two step memory
-probe, which is not a ledger row.
+seed with the ranges overlapping; at 4 bits every row from 1.5 to 7 billion is a
+tie: MRound 0.57 percent ahead on the means of three seeds a side at 1.5
+billion, inside the reference's own spread over them (rows 245, 250 and 251),
+and the reference 0.54 and 0.25 percent ahead at 3 and 7 billion on one seed a
+side (rows 246 and 247); and against the method MRound implements the 2 bit lead
+shrinks as the model grows, so nothing here should be read as a claim about
+larger models, or as MRound leading at 4 bits above half a billion parameters,
+or about 3 bits on any model but Qwen2.5-0.5B-Instruct, or about mixed precision
+above three. MRound's default chooses its mixed precision scoring gradients by
+size, and the threshold, 2.5 billion weights in the scored layers, lies between
+the two models measured on either side of it, 0.36 and 2.77 billion, with
+nothing measured between them. At 1.5 billion MRound's block loop once used four
+fifths of the Mac it ran on at the standard recipe; the current tree's 2 bit
+runs peak at 10.93, 14.14 and 20.07 GB from 0.5 to 3 billion parameters (rows
+159, 165 and 151) and at 28.84 GB at 7 billion with every step in four pieces
+(rows 171 and 173), as its 4 bit run did, which took 57,008 s (row 232), on a 32
+GB Mac, and a 3B mixed 2.5 run peaked at 23.95 GB in its scoring pass in a two
+step memory probe, which is not a ledger row.
 
 Cost is not reported as a ratio in any table, as above: every comparison in
 the tables crosses a device or a machine, and the pairs that share one GPU are

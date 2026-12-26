@@ -70,13 +70,14 @@ from mround.pipeline.blocks import (
     ActivationCache,
     apply_block,
     block_output,
-    capture_block_inputs,
+    capture_stack_arguments,
     discover_blocks,
     iter_quantizable_linears,
     piece_bounds,
     require_batch_free,
 )
 from mround.pipeline.device import StageMeter, peak_memory
+from mround.pipeline.recurrences import differentiable_recurrences
 from mround.schemes import DEFAULT_EPS_FP32, QuantScheme, ScaleInit, TuningConfig
 
 if TYPE_CHECKING:
@@ -201,11 +202,19 @@ class RunSummary:
             uniform when mixed precision is in play.
         before_blocks: Peak MLX allocation before the first block, keyed
             ``entrance``: loading, a mixed run's scoring pass and the
-            calibration set, through the capture of the first block's inputs.
+            calibration set, through the capture of the first block's inputs
+            and of every block's arguments.
         after_blocks: Peak MLX allocation after the last block, keyed by
             stage, which the entry point that called the runner measures and
             adds (``mround.api.quantize``: ``remainder``, the tensors outside
             the blocks, and ``export``). Empty from the runner itself.
+        own_arguments: The blocks the model's loop handed arguments other than
+            block zero's, by name, each tuned and propagated with its own
+            (MEMORY.md D-070). Empty on a model whose layers are all of one
+            kind.
+        chunked_recurrences: The modules whose gated delta rule ran in its
+            chunked form while the blocks were tuned (MEMORY.md D-077). Empty
+            on a model with no such rule.
     """
 
     blocks: list[BlockResult]
@@ -214,6 +223,8 @@ class RunSummary:
     scheme_by_layer: dict[str, QuantScheme]
     before_blocks: dict[str, int] = dataclasses.field(default_factory=dict)
     after_blocks: dict[str, int] = dataclasses.field(default_factory=dict)
+    own_arguments: tuple[str, ...] = ()
+    chunked_recurrences: tuple[str, ...] = ()
 
     @property
     def mean_improvement(self) -> float:
@@ -498,6 +509,30 @@ class QuantizationRunner:
         scheme_by_layer: Mapping[str, QuantScheme] | None = None,
         expected_blocks: int | None = None,
     ) -> tuple[RunSummary, dict[str, QuantizedLayer]]:
+        """Quantize every block of ``model`` in place, as :meth:`_run` says.
+
+        Every gated delta rule in the model runs in its differentiable,
+        chunked form while the blocks are tuned, which a block that runs it as
+        a kernel needs to be tuned at all (MEMORY.md D-077); the summary names
+        the modules whose rule did.
+        """
+        with differentiable_recurrences(model) as chunked:
+            summary, quantized = self._run(
+                model,
+                calibration_batches,
+                scheme_by_layer=scheme_by_layer,
+                expected_blocks=expected_blocks,
+            )
+        return dataclasses.replace(summary, chunked_recurrences=tuple(chunked)), quantized
+
+    def _run(
+        self,
+        model: nn.Module,
+        calibration_batches: Sequence[mx.array],
+        *,
+        scheme_by_layer: Mapping[str, QuantScheme] | None = None,
+        expected_blocks: int | None = None,
+    ) -> tuple[RunSummary, dict[str, QuantizedLayer]]:
         """Quantize every block of ``model`` in place.
 
         Args:
@@ -521,17 +556,18 @@ class QuantizationRunner:
         meter = StageMeter()
         blocks = discover_blocks(model, expected=expected_blocks)
 
-        # Captured once at the entrance. Propagation down the stack was verified
-        # exact on hardware, so this is one prefix pass rather than one per
-        # block. See MEMORY.md D-023.
+        # The hidden states are captured once at the entrance and propagated,
+        # which was verified exact on hardware (MEMORY.md D-023). What else the
+        # loop hands a block is that block's own, a sliding window or no mask
+        # at all where block zero has the causal one, and is recorded for every
+        # block in the same pass, which computes no block (D-070).
         with meter.stage("entrance"):
-            entrance = capture_block_inputs(
-                model, blocks[0], calibration_batches, with_outputs=False
-            )
-            reference_stream = [hidden.astype(mx.float32) for hidden in entrance.inputs]
+            stack = capture_stack_arguments(model, blocks, calibration_batches)
+            reference_stream = [hidden.astype(mx.float32) for hidden in stack.inputs]
             mx.eval(reference_stream)
-            entrance.inputs = []
+            stack.inputs = []
         before_blocks = meter.take()
+        own_arguments = tuple(blocks[index].name for index in stack.own())
 
         quantized_stream = list(reference_stream) if self.quantized_inputs else None
 
@@ -540,6 +576,7 @@ class QuantizationRunner:
         schemes: dict[str, QuantScheme] = {}
 
         for block in blocks:
+            arguments, keywords = stack.args[block.index], stack.kwargs[block.index]
             # Computed before the block is touched, so the target chain is the
             # original model's activations all the way down. Q-001. With the
             # quantized stream on, the reference input is never read again once
@@ -553,8 +590,8 @@ class QuantizationRunner:
                     ActivationCache(
                         inputs=reference_stream,
                         outputs=[],
-                        args=entrance.args,
-                        kwargs=entrance.kwargs,
+                        args=arguments,
+                        kwargs=keywords,
                     ),
                     in_place=quantized_stream is not None,
                 )
@@ -562,8 +599,8 @@ class QuantizationRunner:
             cache = ActivationCache(
                 inputs=quantized_stream if quantized_stream is not None else reference_stream,
                 outputs=targets,
-                args=entrance.args,
-                kwargs=entrance.kwargs,
+                args=arguments,
+                kwargs=keywords,
             )
             result, layers = self.quantize_block(
                 block, cache, scheme_by_layer=scheme_by_layer, path_prefix=block.name, meter=meter
@@ -600,6 +637,7 @@ class QuantizationRunner:
                 peak_memory_bytes=meter.peak,
                 scheme_by_layer=schemes,
                 before_blocks=before_blocks,
+                own_arguments=own_arguments,
             ),
             exported,
         )

@@ -46,7 +46,7 @@ TUNING = TuningConfig(iters=2, n_samples=1, seq_len=16, batch_size=1)
 
 
 class _Tokenizer:
-    bos_token_id = None
+    bos_token_id: int | None = None
     eos_token_id = 1
 
     def encode(self, text: str, **_: Any) -> list[int]:
@@ -56,12 +56,25 @@ class _Tokenizer:
         return None
 
 
-def _bundle() -> loader.ModelBundle:
+class _OpeningTokenizer(_Tokenizer):
+    """One that puts its beginning of sequence token before every text, as Llama's does."""
+
+    bos_token_id = 0
+
+    def encode(self, text: str, **kwargs: Any) -> list[int]:
+        return [self.bos_token_id, *super().encode(text, **kwargs)]
+
+
+def _bundle(tokenizer: Any = None) -> loader.ModelBundle:
     mx.random.seed(0)
     model = llama.Model(llama.ModelArgs(**CONFIG))
     mx.eval(model.parameters())
     return loader.ModelBundle(
-        model=model, tokenizer=_Tokenizer(), config=dict(CONFIG), source="tiny", dtype=mx.float32
+        model=model,
+        tokenizer=_Tokenizer() if tokenizer is None else tokenizer,
+        config=dict(CONFIG),
+        source="tiny",
+        dtype=mx.float32,
     )
 
 
@@ -113,6 +126,76 @@ def test_a_negative_holdout_is_refused_before_the_model_loads(
             calibration=corpus,
             holdout_batches=-1,
         )
+
+
+def test_an_unknown_packing_is_refused_before_the_model_loads(
+    corpus: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def must_not_load(*_: Any, **__: Any) -> None:
+        msg = "the model was loaded for a corpus no packing can build"
+        raise AssertionError(msg)
+
+    monkeypatch.setattr(loader, "load_model", must_not_load)
+    known = "'filter', 'concat', 'staggered'"
+    with pytest.raises(CalibrationError, match=f"packing must be one of {known}, not 'shuffled'"):
+        api.quantize(
+            "tiny",
+            output_dir=tmp_path / "out",
+            tuning=TUNING,
+            calibration=corpus,
+            packing="shuffled",
+        )
+
+
+def test_the_packing_is_recorded_with_the_corpus(corpus: str, tmp_path: Path) -> None:
+    # The staggered mode of D-079, which a cell of the support matrix asks for.
+    result = api.quantize(
+        "tiny",
+        output_dir=tmp_path / "out",
+        tuning=TUNING,
+        calibration=corpus,
+        packing="staggered",
+    )
+    record = json.loads(result.config_path.read_text(encoding="utf-8"))
+    assert record["calibration"]["packing"] == "staggered"
+    default = api.quantize(
+        "tiny", output_dir=tmp_path / "default", tuning=TUNING, calibration=corpus
+    )
+    unchanged = json.loads(default.config_path.read_text(encoding="utf-8"))["calibration"]
+    assert unchanged["packing"] == "filter"
+    assert unchanged["content_hash"] != record["calibration"]["content_hash"]
+
+
+def test_the_default_packing_is_read_off_the_tokenizer_and_said(
+    corpus: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # D-082: staggered where the tokenizer opens every text with its beginning
+    # of sequence token, the reference's rule where it puts none, and an
+    # asked packing taken as asked; the run says which once it has read the
+    # tokenizer, and records what it did.
+    def calibrated(name: str, **asked: Any) -> dict[str, Any]:
+        result = api.quantize(
+            "tiny", output_dir=tmp_path / name, tuning=TUNING, calibration=corpus, **asked
+        )
+        record = json.loads(result.config_path.read_text(encoding="utf-8"))
+        return dict(record["calibration"])
+
+    assert calibrated("plain")["packing"] == "filter"
+    assert "calibration: filter, the reference's, the default" in capsys.readouterr().out
+    monkeypatch.setattr(loader, "load_model", lambda *_, **__: _bundle(_OpeningTokenizer()))
+    opened = calibrated("opening")
+    assert opened["packing"] == "staggered"
+    said = capsys.readouterr().out
+    assert "calibration: staggered, the default for a tokenizer that begins every text" in said
+    asked = calibrated("asked", packing="filter")
+    assert asked["packing"] == "filter"
+    assert asked["content_hash"] != opened["content_hash"]
+    assert "calibration: filter, as asked; the default here is staggered" in capsys.readouterr().out
+    assert calibrated("same", packing="staggered")["content_hash"] == opened["content_hash"]
+    assert "calibration: staggered, as asked; the default here too" in capsys.readouterr().out
 
 
 def test_the_runner_refuses_a_negative_holdout() -> None:
@@ -290,22 +373,25 @@ class TestTheMemoryCheck:
         # The run's peak is the whole run's now, the export included.
         assert memory["peak_bytes"] >= max(memory["by_stage_bytes"].values())
 
+    @pytest.mark.parametrize("asked", [True, None])
     def test_a_dense_remainder_is_left_dense_and_predicted_as_one(
-        self, corpus: str, tmp_path: Path
+        self, corpus: str, tmp_path: Path, asked: bool | None
     ) -> None:
         # Left dense, the remainder rounds nothing, the checkpoint keeps the
-        # embedding at the model's width, and the check says so.
+        # embedding at the model's width, and the check says so. A uniform run
+        # keeps it so by default from 2026-12-03 (MEMORY.md D-080).
         result = api.quantize(
             "tiny",
             output_dir=tmp_path / "out",
             tuning=TUNING,
             calibration=corpus,
-            dense_remainder=True,
+            dense_remainder=asked,
         )
         record = json.loads(result.config_path.read_text(encoding="utf-8"))
+        assert record["dense_remainder"] is True
         assert [
             "model.embed_tokens",
-            "dense by request, to match a reference's coverage",
+            "dense, as the tensors outside the blocks are kept",
         ] in record["result"]["skipped"]
         predicted = record["memory_check"]
         assert predicted["run"]["dense_remainder"] is True
@@ -593,40 +679,134 @@ class TestRoundToNearestCoverage:
 
     BLOCK_LAYERS = 14  # two blocks of q, k, v, o and the gated MLP's three
 
-    def test_by_default_the_remainder_is_rounded_too(self, corpus: str, tmp_path: Path) -> None:
+    def test_a_rounded_remainder_rounds_the_embedding_too(
+        self, corpus: str, tmp_path: Path
+    ) -> None:
         del corpus  # the fixture replaces the host check and the loader
-        result = api.quantize_round_to_nearest("tiny", output_dir=tmp_path / "rtn")
+        result = api.quantize_round_to_nearest(
+            "tiny", output_dir=tmp_path / "rtn", dense_remainder=False
+        )
         assert "model.embed_tokens" in result.quantized
         assert len(result.quantized) == self.BLOCK_LAYERS + 1
         assert result.skipped == ()
 
-    def test_a_dense_remainder_rounds_the_block_layers_alone(
+    def test_by_default_the_block_layers_alone_are_rounded(
         self, corpus: str, tmp_path: Path
     ) -> None:
+        # As a uniform run keeps the remainder dense by default (D-080), so
+        # does its baseline.
         del corpus
-        result = api.quantize_round_to_nearest(
-            "tiny", output_dir=tmp_path / "rtn", dense_remainder=True
-        )
+        result = api.quantize_round_to_nearest("tiny", output_dir=tmp_path / "rtn")
         assert len(result.quantized) == self.BLOCK_LAYERS
         assert all(path.startswith("model.layers.") for path in result.quantized)
         assert result.skipped == (
-            ("model.embed_tokens", "dense by request, to match a reference's coverage"),
+            ("model.embed_tokens", "dense, as the tensors outside the blocks are kept"),
         )
         record = json.loads((tmp_path / "rtn" / "config.json").read_text(encoding="utf-8"))
         assert "model.embed_tokens" not in json.dumps(record.get("quantization", {}))
 
+    @pytest.mark.parametrize("dense", [True, False, None])
     def test_the_layers_rounded_are_the_layers_a_run_tunes(
-        self, corpus: str, tmp_path: Path
+        self, corpus: str, tmp_path: Path, dense: bool | None
     ) -> None:
+        # Each at its own default when ``dense`` is None: the two agree there.
         tuned = api.quantize(
             "tiny",
             output_dir=tmp_path / "out",
             tuning=TUNING,
             calibration=corpus,
-            dense_remainder=True,
+            dense_remainder=dense,
         )
-        rounded = api.quantize_round_to_nearest(
-            "tiny", output_dir=tmp_path / "rtn", dense_remainder=True
-        )
-        assert set(rounded.quantized) == set(tuned.scheme_by_layer)
+        asked: dict[str, Any] = {} if dense is None else {"dense_remainder": dense}
+        rounded = api.quantize_round_to_nearest("tiny", output_dir=tmp_path / "rtn", **asked)
+        record = json.loads(tuned.config_path.read_text(encoding="utf-8"))
+        outside = {"model.embed_tokens"} if record["dense_remainder"] is False else set()
+        assert set(rounded.quantized) == set(tuned.scheme_by_layer) | outside
         assert set(rounded.skipped) == set(tuned.skipped)
+
+
+def test_sequences_longer_than_the_model_s_positions_are_refused_after_the_load(
+    corpus: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # MLX reads past the end of a table of positions without an error, so
+    # GPT-2's 1,024 at the default recipe's 2,048 tokens would not fail
+    # (MEMORY.md D-071).
+    short = loader.ModelBundle(
+        model=_bundle().model,
+        tokenizer=_Tokenizer(),
+        config={**CONFIG, "max_position_embeddings": 8},
+        source="tiny",
+        dtype=mx.float32,
+    )
+    monkeypatch.setattr(loader, "load_model", lambda *_, **__: short)
+    with pytest.raises(ArchitectureError, match="16 tokens are longer than the 8 positions"):
+        api.quantize("tiny", output_dir=tmp_path / "out", tuning=TUNING, calibration=corpus)
+    assert not (tmp_path / "out").exists()
+
+
+def test_the_run_record_names_the_blocks_given_their_own_arguments(
+    corpus: str, tmp_path: Path
+) -> None:
+    # A Llama's blocks are all of one kind, so none is handed anything of its
+    # own (MEMORY.md D-070).
+    result = api.quantize("tiny", output_dir=tmp_path / "out", tuning=TUNING, calibration=corpus)
+    record = json.loads(result.config_path.read_text(encoding="utf-8"))
+    assert record["result"]["own_arguments"] == []
+
+
+def test_a_checkpoint_carries_the_source_s_python_and_generation_configuration(
+    corpus: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # As mlx-lm's own convert does, so a configuration that names its own
+    # Python (auto_map) is no longer refused (MEMORY.md D-072).
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "modeling_tiny.py").write_text("# the repository's own model\n", encoding="utf-8")
+    (source / "generation_config.json").write_text('{"eos_token_id": 1}\n', encoding="utf-8")
+    (source / "config.json").write_text("{}\n", encoding="utf-8")
+    custom = loader.ModelBundle(
+        model=_bundle().model,
+        tokenizer=_Tokenizer(),
+        config={**CONFIG, "auto_map": {"AutoModelForCausalLM": "modeling_tiny.Model"}},
+        source="tiny",
+        dtype=mx.float32,
+        path=source,
+    )
+    monkeypatch.setattr(loader, "load_model", lambda *_, **__: custom)
+    result = api.quantize("tiny", output_dir=tmp_path / "out", tuning=TUNING, calibration=corpus)
+    out = result.output_dir
+    assert (out / "modeling_tiny.py").read_text(
+        encoding="utf-8"
+    ) == "# the repository's own model\n"
+    assert json.loads((out / "generation_config.json").read_text(encoding="utf-8")) == {
+        "eos_token_id": 1
+    }
+    # The configuration is the export's, not the source's.
+    assert json.loads((out / "config.json").read_text(encoding="utf-8"))["quantization"]
+
+
+def test_the_run_record_names_the_snapshot_the_weights_were_read_from(
+    corpus: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A repository's name says nothing of which of its commits was quantized;
+    # the snapshot directory the Hub cache read it from does (MEMORY.md D-072).
+    snapshot = tmp_path / "models--org--tiny" / "snapshots" / "ab12cd34"
+    snapshot.mkdir(parents=True)
+    cached = loader.ModelBundle(
+        model=_bundle().model,
+        tokenizer=_Tokenizer(),
+        config=dict(CONFIG),
+        source="org/tiny",
+        dtype=mx.float32,
+        path=snapshot,
+    )
+    monkeypatch.setattr(loader, "load_model", lambda *_, **__: cached)
+    result = api.quantize("tiny", output_dir=tmp_path / "out", tuning=TUNING, calibration=corpus)
+    record = json.loads(result.config_path.read_text(encoding="utf-8"))
+    assert record["model_revision"] == "ab12cd34"
+
+
+def test_a_local_model_has_no_revision_to_record(corpus: str, tmp_path: Path) -> None:
+    result = api.quantize("tiny", output_dir=tmp_path / "out", tuning=TUNING, calibration=corpus)
+    record = json.loads(result.config_path.read_text(encoding="utf-8"))
+    assert record["model_revision"] is None

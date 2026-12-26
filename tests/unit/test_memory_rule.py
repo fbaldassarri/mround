@@ -923,7 +923,22 @@ class TestRunShapeFromSettings:
     def test_the_standard_recipe(self) -> None:
         scheme = QuantScheme(bits=2, group_size=64, scale_init=ScaleInit.SEARCHED)
         run = RunShape.of(scheme, TuningConfig())
-        assert run == RunShape(bits=2, searched=True, mixed=False, candidate_widths=1)
+        assert run == RunShape(
+            bits=2, searched=True, mixed=False, candidate_widths=1, dense_remainder=True
+        )
+
+    def test_the_remainder_resolves_as_quantize_resolves_it(self) -> None:
+        # Kept dense by default in a uniform run and rounded in a mixed one,
+        # as ``quantize`` resolves ``dense_remainder=None`` (MEMORY.md D-080);
+        # either asked for is what is predicted.
+        scheme = QuantScheme(bits=4)
+        assert RunShape.of(scheme, TuningConfig()).dense_remainder
+        assert not RunShape.of(scheme, TuningConfig(), candidate_bits=(2, 4)).dense_remainder
+        assert not RunShape.of(scheme, TuningConfig(), dense_remainder=False).dense_remainder
+        mixed_dense = RunShape.of(
+            scheme, TuningConfig(), candidate_bits=(2, 4), dense_remainder=True
+        )
+        assert mixed_dense.dense_remainder
 
     def test_pieces_and_the_recipe_come_from_the_tuning(self) -> None:
         tuning = TuningConfig(n_samples=64, seq_len=1024, batch_size=4, micro_batches=2)

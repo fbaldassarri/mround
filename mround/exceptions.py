@@ -28,9 +28,9 @@ class MRoundError(Exception):
 class PlatformError(MRoundError):
     """The host cannot run this operation.
 
-    Raised when the host is not macOS on Apple Silicon or the interpreter is
-    not a native arm64 build (``pipeline/loader.py``). MRound targets Apple
-    Silicon only and does not degrade to a portable fallback.
+    Raised when the host is not macOS 26 or later on Apple Silicon or the
+    interpreter is not a native arm64 build (``pipeline/loader.py``). MRound
+    targets Apple Silicon only and does not degrade to a portable fallback.
     """
 
 

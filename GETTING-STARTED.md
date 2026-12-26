@@ -25,17 +25,22 @@ against, and it is the fastest way to understand what the method does.
 
 **You cannot export GGUF or Core ML.** `quantize` refuses any format but MLX
 rather than approximating, and the two exporter modules are stubs that raise.
-Zero-shot task evaluation runs, and seven comparisons have been through it so
+Zero-shot task evaluation runs, and eleven comparisons have been through it so
 far (RESULTS.md: the 4 bit Qwen2.5-0.5B-Instruct table, its 2 bit and mixed 2.5
-bit tables against each of the reference's two tunings, and the 2 bit pair again
-on MRound's current checkpoints).
+bit tables against each of the reference's two tunings, the 2 bit pair again on
+MRound's current checkpoints, and 8 and 3 bits against round-to-nearest and
+against the reference), and on the unquantized Qwen2.5-0.5B-Instruct it lands
+within 0.24 points of every accuracy Intel publishes for that model on ten
+tasks.
 
 ---
 
 ## Setup
 
-Requires macOS on Apple Silicon for anything that touches a model. Intel Macs
-are not supported.
+Requires macOS 26 or later on Apple Silicon for anything that touches a model.
+Intel Macs are not supported, and an older macOS is refused with the version
+found, before anything loads; MLX itself installs from macOS 14, so the
+reference layer below still runs there.
 
 ```bash
 git clone https://github.com/fbaldassarri/mround.git
@@ -135,11 +140,36 @@ default tasks less wikitext, through `lm_eval`'s task definitions (install the
 task, which is a quick look and not a result.
 
 `quantize` prints what it is about to do before it does it: the model, the
-widths and group size, the scale initialization, the calibration corpus and the
-recipe. Once the model is loaded it checks how much of the block stack the group
-size can reach, and it refuses rather than proceeding when that share is below
-half. A run that silently quantizes a third of a model and reports success is
-worse than one that stops.
+widths and group size, the scale initialization, the calibration corpus, how
+its documents become sequences, and the recipe. Once the model is loaded it
+checks how much of the block stack the group size can reach, and it refuses
+rather than proceeding when that share is below half. A run that silently
+quantizes a third of a model and reports success is worse than one that stops.
+
+The calibration sequences are Intel AutoRound's, each a document's opening
+tokens, unless the tokenizer begins every text with its beginning of sequence
+token, as Llama's, Gemma's and Mistral's do. Then every other sequence starts
+a few tokens into its document without that token, as most windows of a
+perplexity evaluation start. Tuned only on sequences that open with it, Llama
+3.2 1B ended 22.6% behind round-to-nearest in perplexity on 65,536 tokens of
+WikiText-2 and LFM2.5 only 3.6% ahead; staggered, they are 11.2% and 43.5%
+ahead, and the other three models of that kind were better staggered too. The
+run says which it chose once the tokenizer is read; `--packing filter` asks for
+AutoRound's sequences whatever the tokenizer, as the comparisons with it do.
+
+A uniform run keeps the tensors outside the block stack, the embeddings and an
+untied output head, at the model's own precision, as the reference
+implementation keeps a tied output head, and says so before it starts and in
+the modules it reports as left dense when it ends. On a small model with a
+large vocabulary they are a large share of the weights, so the checkpoint is
+well above 4.5 bits per weight overall: at 4 bits Qwen2.5-0.5B-Instruct stores
+7.67, where rounding them too would store 4.50. Rounding them is what cost most
+of the quality of GPT-2, Pythia, SmolLM3 and Phi-4-mini at 4 bits, 90 to 99
+percent of what MRound's checkpoints of them lost. `--round-remainder` rounds
+them anyway, as `mlx-lm`'s own conversion does, and a mixed run rounds them at
+`--remainder-bits` either way. `mround.api.keep_remainder_dense` gives a
+checkpoint made with them rounded its original ones back, without tuning
+anything again.
 
 Before it loads anything it also predicts the run's peak memory from the
 model's configuration alone, and refuses a run predicted past 85 percent of the

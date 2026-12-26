@@ -79,6 +79,43 @@ class TestAppend:
         assert entry["perplexity"] is None
         assert entry["environment"] is None
 
+    @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+    def test_a_number_that_is_not_finite_is_refused_before_the_ledger_opens(
+        self, tmp_path: Path, value: float
+    ) -> None:
+        # Row 254 holds NaN, which strict JSON readers refuse and which a row
+        # that is never edited would carry for good.
+        ledger = tmp_path / "ledger.jsonl"
+        append_record(minimal(notes="first"), ledger)
+        before = ledger.read_bytes()
+        record = RunRecord(
+            kind="parity-baseline",
+            model="test/model",
+            scheme={"bits": 4},
+            perplexity={"original": 14.3, "baseline": value, "quantized": 15.0},
+        )
+        with pytest.raises(ValueError, match="not JSON compliant"):
+            append_record(record, ledger)
+        assert ledger.read_bytes() == before
+        with pytest.raises(ValueError, match="not JSON compliant"):
+            append_record(record, tmp_path / "new" / "ledger.jsonl")
+        assert not (tmp_path / "new").exists()
+
+    def test_the_project_ledger_holds_one_number_that_is_not_finite(self) -> None:
+        # Row 254's baseline perplexity, retracted; every other row is strict JSON.
+        lines = (REPO_ROOT / "benchmarks" / "ledger.jsonl").read_text(encoding="utf-8").splitlines()
+
+        def refuse(constant: str) -> float:
+            raise ValueError(constant)
+
+        loose = []
+        for number, line in enumerate(lines, start=1):
+            try:
+                json.loads(line, parse_constant=refuse)
+            except ValueError:
+                loose.append(number)
+        assert loose == [254]
+
 
 class TestRead:
     def test_a_missing_ledger_is_empty_not_an_error(self, tmp_path: Path) -> None:
@@ -238,6 +275,54 @@ class TestProjectLedger:
             assert entry["kind"]
             assert entry["model"]
 
+    # The accuracies the reference's authors publish for the unquantized
+    # Qwen2.5-0.5B-Instruct in BF16 through `auto-round --eval`, as (the model
+    # card of Intel/Qwen2.5-0.5B-Instruct-int4-inc at revision 5b69de7, that of
+    # OPEA/Qwen2.5-0.5B-Instruct-int4-sym-inc at revision 7022cf9).
+    PUBLISHED_ORIGINAL = (
+        ("lambada_openai", (0.5015, 0.4968)),
+        ("hellaswag", (0.4064, 0.4062)),
+        ("winogrande", (0.5604, 0.5541)),
+        ("piqa", (0.7035, 0.7051)),
+        ("mmlu", (0.4587, 0.4582)),
+        ("truthfulqa_mc1", (0.2693, 0.2693)),
+        ("openbookqa", (0.2400, 0.2400)),
+        ("boolq", (0.6798, 0.6783)),
+        ("arc_easy", (0.6557, 0.6566)),
+        ("arc_challenge", (0.3063, 0.3020)),
+    )
+
+    def test_the_evaluator_reproduces_the_published_accuracies_of_the_original(self) -> None:
+        # Phase 0's exit criterion: the harness reproduces a published accuracy
+        # of the unquantized model within normal run to run variance. Each task
+        # both cards list lands within one standard error of each card's figure,
+        # and row 239's original arm is the one every zero shot row of this
+        # model repeats.
+        entries = self._entries()
+        original = entries[239 - 1]["tasks"]["original"]
+        for task, figures in self.PUBLISHED_ORIGINAL:
+            for figure in figures:
+                assert abs(original[task]["acc"] - figure) <= original[task]["acc_stderr"], task
+
+    def test_every_environment_a_row_cites_has_its_manifest(self) -> None:
+        # A row names the packages it ran with by a manifest's hash, in its own
+        # environment block and, for a head to head row, in its reference's.
+        # The hash is provenance only while the manifest it names is committed
+        # beside the ledger; 0.1.0a6 was published with rows 193 and 194 citing
+        # one that its tree did not carry.
+        entries = self._entries()
+        missing = sorted(
+            {
+                (number, block["packages"])
+                for number, row in enumerate(entries, start=1)
+                for block in (row.get("environment"), row.get("reference_environment"))
+                if isinstance(block, dict)
+                and block.get("packages")
+                and not (REPO_ROOT / ENVIRONMENTS_DIR / f"{block['packages']}.json").is_file()
+            }
+        )
+        assert not missing, f"rows citing a manifest that is not committed: {missing[:10]}"
+
     def test_retractions_name_a_real_measurement_row_and_carry_none_themselves(self) -> None:
         # A retraction is the ledger's only way to say a row is void. It must
         # point at a row that exists and measured something, carry no
@@ -363,7 +448,10 @@ class TestProjectLedger:
         + ("parity-reference",) * 3  # rows 127 to 129
     )
     # ``parity-rtn`` from row 230 (MEMORY.md D-054): a run with no reference
-    # arm set against round-to-nearest, which no head to head reader takes in.
+    # arm set against round-to-nearest, which no head to head reader takes in;
+    # ``parity-baseline`` (D-061), set against GPTQ or AWQ, which none takes in
+    # either; ``support`` (D-074), one cell of A1's support matrix, which none
+    # takes in either.
     KINDS = frozenset(
         {
             "rtn",
@@ -371,9 +459,11 @@ class TestProjectLedger:
             "generate",
             "parity-reference",
             "parity-rtn",
+            "parity-baseline",
             "provenance",
             "retraction",
             "zeroshot",
+            "support",
         }
     )
 
@@ -965,6 +1055,135 @@ class TestProjectLedger:
                 assert row["tasks"][arm] == before["tasks"][arm], f"row {number} {arm}"
             assert row["tasks"]["reference"] != before["tasks"]["reference"], f"row {number}"
 
+    # Q-020's table, scored on 2026-11-18: Qwen2.5-1.5B-Instruct at 4 bits on
+    # seeds 42 to 44, the reference's default tuning on the Arc graphics, and
+    # MRound's seed 42 arm of tree1112 beside its seeds 43 and 44 of tree1117,
+    # trees whose run path differs only in what the rule for time predicts,
+    # prints and records (MEMORY.md D-055, "Rows 250 and 251").
+    Q020_SEEDS = (245, 250, 251)
+
+    def test_q020_is_one_configuration_on_three_seeds_and_reads_as_a_draw(self) -> None:
+        # The rows differ in what the seed decides and in nothing else, the
+        # reference's device pool among it: its peak moved by 8 MiB on seed 43,
+        # where MRound's allocator peaked at the same byte on all three.
+        entries = self._entries()
+        assert len(entries) >= 251
+        rows = [entries[number - 1] for number in self.Q020_SEEDS]
+        of_the_seed = (*self.OF_THE_SEED, "memory.reference_peak_bytes")
+        first = self._leaves(rows[0])
+        for number, row in zip(self.Q020_SEEDS[1:], rows[1:], strict=True):
+            ours = self._leaves(row)
+            assert set(ours) == set(first), f"row {number}"
+            for key, value in first.items():
+                if key in self.OF_THE_ROW or key.startswith(of_the_seed):
+                    continue
+                assert ours[key] == value, f"row {number} {key}"
+        assert [row["calibration"]["seed"] for row in rows] == [42, 43, 44]
+        assert rows[0]["kind"] == "parity-reference"
+        assert rows[0]["model"] == "Qwen/Qwen2.5-1.5B-Instruct"
+        assert rows[0]["scheme"]["bits"] == 4
+        assert rows[0]["reference_environment"]["device"] == "xpu"
+        assert "labelled tree1112" in rows[0]["notes"]
+        assert all("labelled tree1117" in row["notes"] for row in rows[1:])
+        assert rows[0]["memory"]["mround_peak_bytes"] == 14_249_222_882
+        mround = [row["perplexity"]["quantized"] for row in rows]
+        reference = [row["perplexity"]["reference"] for row in rows]
+
+        def spread(values: list[float]) -> float:
+            return max(values) / min(values) - 1
+
+        # The rule set before the runs (MEMORY.md Q-020): a gap only if the
+        # reference's mean leads MRound's by more than the larger of the two
+        # sides' spreads over the seeds. It does not lead at all: MRound is
+        # 0.57 percent ahead on the means, inside the reference's own spread
+        # of 0.99 percent, so the row is a draw and the ranges overlap.
+        lead = sum(mround) / sum(reference) - 1
+        assert lead == pytest.approx(-0.005702, abs=5e-7)
+        assert spread(reference) == pytest.approx(0.009918, abs=5e-7)
+        assert spread(mround) == pytest.approx(0.004704, abs=5e-7)
+        assert abs(lead) < max(spread(reference), spread(mround))
+        assert max(mround) > min(reference)
+        # Seed 42, the one draw rows 245 to 247 rested on, was the reference's
+        # best of the three and MRound's worst.
+        assert reference.index(min(reference)) == mround.index(max(mround)) == 0
+
+    # Q-021's table, scored on 2026-11-20: Qwen2.5-0.5B-Instruct at 3 bits on
+    # seeds 42 to 44, the reference's default tuning on the Arc graphics, and
+    # MRound's seed 42 arm of tree1113 beside its seeds 43 and 44 of tree1118,
+    # trees that differ in the version string and in docstrings alone
+    # (MEMORY.md, "Logs 0368 and 0369" and "Rows 252 and 253").
+    Q021_SEEDS = (244, 252, 253)
+
+    def test_q021_is_one_configuration_on_three_seeds_and_reads_as_a_win(self) -> None:
+        # The rows differ in what the seed decides and in nothing else, MRound's
+        # allocator peak among it: seed 42's arm spiked in two blocks to
+        # 11,152,945,470 bytes, where seeds 43 and 44 peaked at the same byte.
+        # The reference's device pool peaked at one figure on all three.
+        entries = self._entries()
+        assert len(entries) >= 253
+        rows = [entries[number - 1] for number in self.Q021_SEEDS]
+        of_the_seed = (*self.OF_THE_SEED, "memory.mround_peak_bytes")
+        first = self._leaves(rows[0])
+        for number, row in zip(self.Q021_SEEDS[1:], rows[1:], strict=True):
+            ours = self._leaves(row)
+            assert set(ours) == set(first), f"row {number}"
+            for key, value in first.items():
+                if key in self.OF_THE_ROW or key.startswith(of_the_seed):
+                    continue
+                assert ours[key] == value, f"row {number} {key}"
+        assert [row["calibration"]["seed"] for row in rows] == [42, 43, 44]
+        assert rows[0]["kind"] == "parity-reference"
+        assert rows[0]["model"] == "Qwen/Qwen2.5-0.5B-Instruct"
+        assert rows[0]["scheme"]["bits"] == 3
+        assert rows[0]["reference_environment"]["device"] == "xpu"
+        assert rows[0]["memory"]["reference_peak_bytes"] == 10_057_940_992
+        assert "labelled tree1113" in rows[0]["notes"]
+        assert all("labelled tree1118" in row["notes"] for row in rows[1:])
+        assert rows[0]["memory"]["mround_peak_bytes"] == 11_152_945_470
+        assert {row["memory"]["mround_peak_bytes"] for row in rows[1:]} == {10_929_575_642}
+        mround = [row["perplexity"]["quantized"] for row in rows]
+        reference = [row["perplexity"]["reference"] for row in rows]
+
+        def spread(values: list[float]) -> float:
+            return max(values) / min(values) - 1
+
+        # The rule set before the runs (MEMORY.md Q-021): a win only if
+        # MRound's mean leads the reference's by more than the larger of the two
+        # sides' spreads over the seeds. It does: 4.57 percent ahead on the
+        # means, past the reference's own spread of 3.72 percent, ahead on every
+        # seed, and with the ranges apart.
+        lead = sum(mround) / sum(reference) - 1
+        assert lead == pytest.approx(-0.045698, abs=5e-7)
+        assert spread(reference) == pytest.approx(0.037229, abs=5e-7)
+        assert spread(mround) == pytest.approx(0.031908, abs=5e-7)
+        assert abs(lead) > max(spread(reference), spread(mround))
+        assert all(ours < theirs for ours, theirs in zip(mround, reference, strict=True))
+        assert max(mround) < min(reference)
+        # Seed 42, the one draw row 244 rested on, was again the reference's
+        # best of the three and MRound's worst, as in Q-020's table.
+        assert reference.index(min(reference)) == mround.index(max(mround)) == 0
+
+    # Q2's task suite, run on the checkpoints of rows 237 and 238 on 2026-11-15
+    # and again on 2026-11-16, when the next block repeated the chain
+    # (MEMORY.md, "Rows 239 to 242"): the same three checkpoints a row, scored
+    # a day apart.
+    SUITE_RUN_TWICE = ((241, 239), (242, 240))
+
+    def test_the_suite_run_twice_on_one_row_repeats_every_figure(self) -> None:
+        # Only the time the arms took and the date may differ: the same
+        # evaluation, and every arm's figures to the last digit, which is what
+        # lets rows 241 and 242 stand as a reproduction rather than a second
+        # measurement.
+        entries = self._entries()
+        assert len(entries) >= 242
+        for number, earlier in self.SUITE_RUN_TWICE:
+            row, before = entries[number - 1], entries[earlier - 1]
+            assert row["kind"] == before["kind"] == "zeroshot", f"row {number}"
+            assert row["evaluation"] == before["evaluation"], f"row {number}"
+            assert row["tasks"] == before["tasks"], f"row {number}"
+            differ = {key for key in row.keys() | before.keys() if row.get(key) != before.get(key)}
+            assert differ <= {"cost", "recorded"}, f"row {number} differs in {sorted(differ)}"
+
     def test_every_zero_shot_row_repeats_the_head_to_head_it_cites(self) -> None:
         # A zero shot row scores the three checkpoints of one head to head row
         # and repeats its configuration, which is what lets a reader join the
@@ -983,10 +1202,12 @@ class TestProjectLedger:
         ]
         assert len(zero_shot) >= 8, "rows 97 to 104"
         # From D-056 a zero shot row may cite a row set against round-to-nearest
-        # instead, under its own key and with round-to-nearest's arm.
+        # instead, under its own key and with round-to-nearest's arm, and from
+        # D-066 one set against GPTQ or AWQ, with that arm.
         cites = {
             "head_to_head_row": ("parity-reference", {"original", "reference", "quantized"}),
             "rtn_row": ("parity-rtn", {"original", "rtn", "quantized"}),
+            "baseline_row": ("parity-baseline", {"original", "baseline", "quantized"}),
         }
         for number, row in zero_shot:
             named = [key for key in cites if key in row["evaluation"]]

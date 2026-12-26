@@ -6,6 +6,286 @@ Notable changes to MRound, newest first. The format follows
 caveat that public interfaces may change between pre-release versions without a
 major bump. Each version is dated by its release tag.
 
+## 0.1.0a7
+
+The release that quantizes nineteen model families at its own defaults and
+generates from every checkpoint in stock `mlx-lm`, and whose defaults changed
+twice on the way: a uniform run keeps the tensors outside its blocks at the
+model's own precision, and where the tokenizer opens every text with its
+beginning of sequence token a run calibrates on staggered sequences. Set against
+round-to-nearest at 4 bits, MRound is ahead on eighteen of the nineteen, by 3.61
+to 43.46 percent, and level on Granite 3.3 2B. It is set for the first time
+against two other methods, GPTQ and AWQ, and is ahead of both at 4 bits on
+Qwen2.5-0.5B-Instruct; against the reference the 4 bit bar now reaches seven
+billion parameters, a tie at every size, and 3 bits, where MRound is ahead over
+three seeds a side. Qwen3.5 can be quantized, every block is handed the
+arguments the model's own loop hands it, and MRound requires macOS 26 or later.
+The ledger grows from 238 rows to 321, appended and never edited, its first 238
+the same to the byte. From this release on, a wheel built from the public tree
+is attached to the release.
+
+### Added
+
+`api.keep_remainder_dense` writes a checkpoint made with the tensors outside
+its blocks rounded again with them kept at the model's own precision, without
+tuning anything: a run's tuned blocks do not depend on those tensors, so its
+block layers are read back out of the checkpoint and written to the bit, and
+everything else is read from the original model, whose snapshot must be the one
+the run read. Its run record says how it was made. It refuses a mixed or
+asymmetric checkpoint, one already dense, and one whose stored tensors are not
+what MRound's export writes.
+
+`api.quantize` takes `packing`, and `mround quantize` `--packing`, how the
+corpus's documents become calibration sequences: `"filter"`, the reference
+implementation's, `"concat"`, the reference's own option, and `"staggered"`,
+which keeps the reference's documents but starts every other sequence a few
+tokens into its document, without the tokenizer's beginning of sequence token,
+as a window of an evaluation that does not open a text starts. Left unset, it
+is read off the tokenizer (see Changed). A name it does not know is refused
+before anything loads, and the packing is recorded with the corpus's hash.
+`scripts/support_matrix.py --variant staggered` runs a cell calibrated so.
+
+RESULTS.md and the README set MRound against two other methods, GPTQ and AWQ as
+`mlx-lm` 0.32.2 implements them, at 4 bits on Qwen2.5-0.5B-Instruct, each tuned
+on the very tokens MRound's checkpoint was tuned on and quantizing the same
+layers into the same bytes (ledger rows 255 and 257 to 259): MRound 2.11 and
+5.05 percent ahead on perplexity, and 0.56 and 1.26 points ahead on the task
+suite's mean. GPTQ there is computed from the model in float32, since as
+`mlx-lm` ships it, forming its Hessians in bfloat16, five of the model's 168
+damped Hessians have no Cholesky factor (row 254, retracted).
+
+RESULTS.md publishes the support matrix: a member of each of nineteen model
+families at `quantize`'s defaults, set against round-to-nearest and the
+original, MRound ahead on eighteen and level on Granite 3.3 2B, every checkpoint
+generating in stock `mlx-lm`. `scripts/support_matrix.py --stage table` prints
+that table from the ledger alone, each member's latest row of its cell at the
+defaults, and a test holds the published copy to it, one test a member besides.
+`--stage packing` loads each member as `quantize` does, its weights left on
+disk, says which packing `quantize`'s default makes of its tokenizer, and fails
+where the matrix records it otherwise.
+
+`scripts/support_matrix.py --stage probe` asks of a small member of each of
+twenty model families, without tuning anything, what would stop a run or spoil
+it: the configuration, the load and the snapshot it read, what `quantize` would
+refuse, block discovery and coverage, the mask and position information every
+block is handed, at the length the member will be calibrated at, set against
+block zero's and against the block loop's own recording of them, propagation
+across every pair of blocks, and the original's generation in `mlx-lm`.
+`--list` names the twenty, among them Phi-2 and, run after the others, Gemma 4.
+
+`scripts/support_matrix.py --stage cells` runs the matrix itself: each member
+quantized by `quantize`'s own defaults at the default recipe, set against
+round-to-nearest at the same scheme and coverage and against the original on
+perplexity, and generated from in stock `mlx-lm`, the original and the
+checkpoint each loaded by `mlx-lm` itself, with a ledger row each. The members
+run shortest predicted first, each in a process of its own; one predicted past
+the memory budget runs in the fewest pieces that fit, and says so; a queue
+stopped part way resumes where it stopped, a cell that stopped after its tuning
+keeping the checkpoint the tuning made.
+
+Two more stages of `scripts/support_matrix.py` read what the cells left.
+`--stage diagnose` takes a cell's two checkpoints apart without tuning
+anything. It always scores the three again with each arm's divergence from the
+original, window by window and by position in a window, and then the views
+`--views` names: the tensors outside the blocks replaced in both arms by the
+original's own, rounded at 6 and at 8 bits and kept, each with the bits per
+weight the checkpoint would store; every window begun with the tokenizer's
+beginning of sequence, as every calibration sequence is, for a tokenizer that
+begins its texts with one; MRound's blocks put into round-to-nearest's
+checkpoint one after another; and each block's error at a window's first
+position and elsewhere. A view taken again joins the report that was there.
+`--stage recurrence` compares a model's logits with its gated delta rule run as
+`mlx-lm`'s kernel, as the chunked form MRound tunes through, and as that form
+with its own arithmetic on the CPU stream, which sets the GPU's rounded
+products apart from the rule's arithmetic. `--variant` runs a cell at a change
+to the default recipe, as a cell and a row of its own; `outliers` turns the
+outlier suppressed loss on at 4 bits.
+
+RESULTS.md has the zero shot task suite at 8 and 3 bits: Qwen2.5-0.5B-Instruct
+at each width against round-to-nearest and the original, a tie at 8 bits, MRound
+0.02 points ahead on the mean of twelve tasks, and MRound 5.50 points ahead at 3
+bits, taking back 64.7 percent of what rounding loses on that mean, where the
+perplexity says 86.0 (ledger rows 239 and 240). The suite was run twice, a day
+apart, and every figure of the second run is the first's to the last digit
+(rows 241 and 242).
+
+RESULTS.md and the README have the reference's bar at 4 bits from 1.5 to 7
+billion parameters and at 8 and 3 bits, its default tuning at seed 42 on the
+Linux machine's integrated GPU (ledger rows 243 to 247): at 4 bits the reference
+is 0.23, 0.54 and 0.25 percent ahead on Qwen2.5-1.5B, 3B and 7B Instruct, each a
+tie inside the 1.17 percent its own 4 bit productions span, though all three go
+its way on one seed a side; at 8 bits a tie, and at 3 bits MRound 1.52 percent
+ahead. The task suite on those two rows (ledger rows 248 and 249) calls 8 bits a
+tie, MRound 0.22 points ahead on the mean, and puts MRound 0.72 points ahead at
+3 bits, taking back 64.7 percent of round-to-nearest's loss on the mean where
+the reference takes back 56.2.
+
+RESULTS.md sets the evaluator's accuracies for the unquantized
+Qwen2.5-0.5B-Instruct against those the reference's authors publish on two
+model cards: within 0.24 points of every figure on Intel's card on ten tasks,
+at most 0.17 of a task's standard error, closer than the two cards are to each
+other; a test holds it.
+
+New public names: `api.keep_remainder_dense` and the `KeptRemainderResult` it
+returns, and `api.SOURCE_FILES`, the files a checkpoint carries from its source;
+in `mround.pipeline.calibration`, `default_packing`, `Packing.STAGGERED` and
+`STAGGER_LIMIT`; the module `mround.pipeline.recurrences`, with
+`gated_delta_chunked`, `differentiable_recurrences` and `CHUNK`; in
+`mround.pipeline.blocks`, `StackArguments`, `capture_stack_arguments` and
+`same_argument`, which record and compare what the model's loop hands each
+block, and `predicate_action` and `refuse_acting_predicate`; in
+`mround.pipeline.loader`, `MACOS_FLOOR`, `model_positions`, `require_positions`
+and `source_directory`, and `ModelBundle`'s `path` and `revision()`; and
+`RunSummary`'s `own_arguments` and `chunked_recurrences`. `dense_remainder` now
+defaults to `None` in `quantize`, `predict_memory` and `RunShape.of`, which a
+uniform run reads as keeping the remainder at the model's own precision and a
+mixed run as rounding it at its remainder width, and to `True` in
+`quantize_round_to_nearest` (see Changed).
+
+### Changed
+
+Where the tokenizer begins every text with its beginning of sequence token, as
+Llama's, Gemma's and Mistral's do, `quantize` now staggers its calibration
+sequences by default: every other one starts a few tokens into its document
+without that token. Tuned only on sequences that open with it, a model can
+fail on text that does not: Llama 3.2 1B ended 22.6 percent behind
+round-to-nearest in perplexity on 65,536 tokens of WikiText-2, one window of
+eight at 8.8 times round-to-nearest's perplexity, and staggered it is 11.2
+percent ahead with that window as good as the rest. Of nineteen model families
+at 4 bits, the five whose tokenizer puts that token first were all better
+staggered, by 0.06 to 41 percent; the fourteen whose tokenizer puts none, which
+keep the reference's sequences, moved by -4.3 to +2.5 percent, a draw on the
+whole. Staggering costs no time or memory. The run says which it chose once the
+tokenizer is read, and MRound's comparisons with the reference implementation
+ask for `"filter"`, so that they hold the reference's data whatever the
+tokenizer.
+
+A uniform run keeps the tensors outside the block stack, the embeddings and an
+untied output head, at the model's own precision by default, as the reference
+implementation keeps a tied output head and never quantizes embeddings outside
+its GGUF path; until now they were rounded at the run's width. Measured at 4
+bits on nineteen model families, rounding them was 90 to 99 percent of what
+MRound's checkpoints of GPT-2, Pythia, SmolLM3 and Phi-4-mini lost, on the
+logarithm of perplexity, and keeping them costs 0.46 to 8.55 bits per weight,
+so a checkpoint of a small model with a large vocabulary is now well above 4.5
+bits per weight overall. `dense_remainder=False`, or
+`mround quantize --round-remainder`, rounds them as `mlx-lm`'s own conversion
+does, and a mixed run rounds them at its remainder width as before. `quantize_round_to_nearest`
+keeps them by default too, so that built with no argument it rounds what a run
+rounds. The run record states what the run did, `mround quantize` says it
+before it starts, and `api.predict_memory` predicts the run the default makes.
+The reason a checkpoint records for them is now "dense, as the tensors outside
+the blocks are kept".
+
+`scripts/support_matrix.py` counts a cell as done only at that default: a cell
+done with the remainder rounded is run again without tuning, its checkpoint
+written again with the remainder kept, round-to-nearest built at the same
+coverage, and both scored and generated from again, a row of its own; such
+cells go first in the queue. A diagnosis states the checkpoints it was taken
+of, and keeps a view of an earlier report only when that report was taken of
+the same ones.
+
+A model whose architecture defines a quantization predicate is refused only when
+the predicate acts on one of its own layers, leaving it dense or quantizing it
+with other settings, and the refusal names that layer: a dense Gemma 4, whose
+predicate speaks only for mixture of experts routers, is no longer refused. The
+refusal now comes right after the load; it came after the whole block loop,
+once the model had been tuned.
+
+Loading a model tells `transformers` not to run a repository's own code, as
+`mlx-lm`'s own `convert` does. Told nothing, it stopped any command loading a
+repository whose tokenizer is its own Python, InternLM 2.5's for one, to ask on
+the terminal for 15 seconds whether to run that code, and an answer of yes ran
+it.
+
+A model whose configuration names its own Python (`auto_map`) is no longer
+refused: its checkpoint carries the source's `*.py` files and its
+`generation_config.json`, as `mlx-lm`'s own `convert` copies them. Phi-4-mini
+and InternLM 2.5 were refused for this alone.
+
+Calibration and scoring sequences longer than the positions a model declares are
+refused right after the load. MLX reads past the end of a table of positions
+without an error, so GPT-2, whose 1,024 positions are such a table, would have
+been calibrated at the default 2,048 tokens on garbage. `mround evaluate` scores
+a window no longer than the model's positions, and the line it prints says
+which.
+
+When `mlx-lm` refuses a checkpoint for parameters its model lacks, the error
+names the first four of them and how many more, where it named none.
+
+The run record beside a checkpoint, `mround_run.json`, names the snapshot of a
+Hub repository the weights were read from, `model_revision`, so that a
+repository updated since says so, and the modules whose gated delta rule ran
+chunked while the blocks were tuned, `chunked_recurrences`.
+
+The 4 bit Qwen2.5-1.5B-Instruct row of RESULTS.md and the README is the mean of
+three calibration seeds a side (ledger rows 245, 250 and 251), where it was seed
+42 alone. On that seed the reference was 0.23 percent ahead, and at 3 and 7
+billion parameters it is ahead too, on one seed a side; over three seeds MRound
+is 0.57 percent ahead on the means and ahead on two seeds of three, inside the
+reference's own spread over them, 0.99 percent, so the row is a tie, as it was,
+and at the one size measured again the sign the three sizes shared was a draw. A
+test holds the three rows to one configuration and to that reading.
+
+The 3 bit row of RESULTS.md and the README is the mean of three calibration
+seeds a side as well (ledger rows 244, 252 and 253), where it was seed 42 alone,
+on which MRound was 1.52 percent ahead. Over three seeds MRound is 4.57 percent
+ahead on the means and ahead on every seed, past the reference's own spread over
+them, 3.72 percent, and its worst draw is better than the reference's best: at 3
+bits MRound beats the reference, on the one model measured there. A test holds
+the three rows to one configuration and to that reading.
+
+MRound requires macOS 26 or later, as the definition of a stable release says,
+and checks it: the loader, the API and `mround doctor` refuse an older macOS
+with the version they found, where before they checked only for macOS on arm64.
+The version is read from the kernel's release, Darwin 25 being macOS 26, since a
+Python built against an older SDK may be shown a compatibility version instead
+of the real one. Every measurement here was made on macOS 26 or later; MLX
+itself installs from macOS 14, and the reference implementation still runs
+there. The README and the guide state the floor.
+
+The run ledger refuses a record holding a number that is not finite:
+`append_record` raises before it opens the ledger, since NaN and infinity are
+not JSON and a line once written is never edited. One line written before this,
+a GPTQ arm's perplexity that was not a number, is retracted in the ledger, and
+a test holds every other line to strict JSON.
+
+### Fixed
+
+Qwen3.5 can be quantized. `mlx-lm` runs its linear attention layers' gated delta
+rule as a Metal kernel, which MLX cannot differentiate, so the first step of
+tuning stopped with `[Primitive::vjp] Not implemented for CustomKernel`; and the
+loop over the tokens `mlx-lm` falls back to would keep every step's state for
+the backward, tens of gigabytes a layer. While the blocks are tuned, and while
+a mixed run's scoring differentiates the model, the rule runs in a chunked form
+that is the same arithmetic rearranged, its outputs, state and gradients held
+to `mlx-lm`'s loop to float32 rounding; the checkpoint runs `mlx-lm`'s kernel as
+before.
+
+The block loop hands every block the mask and position information the model's
+own loop hands it, where it handed every block what block zero is handed. On a
+model that mixes kinds of layer that is wrong: Qwen3.5's full attention layers
+and LFM2's attention layers were handed block zero's arguments, which carry no
+mask, and so were tuned and propagated attending in both directions, and Gemma
+3's global layers, past its 512 token window, would have been tuned under the
+window. The
+arguments are recorded for every block in one pass of the model's loop that
+computes no block and reads no weight; a model whose loop changes the stream
+between blocks, or hands one an argument computed from the blocks before it, is
+refused before any tuning. The run record names the blocks handed arguments of
+their own.
+
+The published test suite passes with the package installed from a wheel. One
+test failed there: the check that the license header walk covers every authored
+directory, which in site-packages finds the package alone. It skips outside a
+checkout now.
+
+The tree carries the two manifests of the reference's auto-round 0.16.1
+environment, `benchmarks/environments/1bac39834659eaf4.json` and
+`bb8f57ebeb21c400.json`, which 0.1.0a6 left out although ledger rows 193 and 194
+cite the first. A test now holds every manifest a ledger row cites to being
+present beside the ledger.
+
 ## 0.1.0a6
 
 The release that matches the reference's learning rate at 2 bits and scores a

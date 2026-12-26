@@ -37,6 +37,10 @@ __all__ = ["build_parser", "main"]
 # below, which is "reference layer" at 15 characters, with three to spare.
 _LABEL = 18
 
+# The perplexity window ``mround evaluate`` scores, evaluate_perplexity's own
+# default, shortened to a model's positions where it has fewer.
+_PERPLEXITY_WINDOW = 2048
+
 
 def build_parser() -> argparse.ArgumentParser:
     """Construct the argument parser.
@@ -122,6 +126,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Width for the tensors outside the block stack (default: nearest the average).",
     )
     quantize.add_argument(
+        "--round-remainder",
+        action="store_true",
+        help=(
+            "Round the embeddings and an untied output head at --bits too, as mlx-lm's "
+            "own conversion does, for a smaller checkpoint. Without it a uniform run "
+            "keeps them at the model's own precision, as Intel AutoRound keeps a tied "
+            "head; a mixed run rounds them at --remainder-bits either way."
+        ),
+    )
+    quantize.add_argument(
         "--iters",
         type=int,
         default=None,
@@ -161,6 +175,19 @@ def build_parser() -> argparse.ArgumentParser:
         "--calibration",
         default="auto",
         help="Calibration corpus identifier (default: auto, which is pile-10k).",
+    )
+    quantize.add_argument(
+        "--packing",
+        choices=("filter", "concat", "staggered"),
+        default=None,
+        help=(
+            "How the corpus's documents become calibration sequences: filter, Intel "
+            "AutoRound's, keeps each long document's opening tokens; concat joins "
+            "documents end to end; staggered starts every other sequence a few tokens "
+            "into its document, without the beginning of sequence token (default: "
+            "staggered where the tokenizer begins every text with that token, filter "
+            "otherwise)."
+        ),
     )
     quantize.add_argument("--seed", type=int, default=None, help="Calibration seed.")
     quantize.add_argument(
@@ -511,13 +538,32 @@ def _describe_request(args: argparse.Namespace, candidates: tuple[int, ...]) -> 
     pieces = standard.micro_batches if args.micro_batches is None else args.micro_batches
     split = f", each run in {pieces} pieces" if pieces > 1 else ""
     group = "per channel" if args.group_size == -1 else f"group size {args.group_size}"
+    if mixed:
+        remainder = (
+            "rounded at the width nearest the average"
+            if args.remainder_bits is None
+            else f"rounded at {args.remainder_bits} bits"
+        )
+    elif args.round_remainder:
+        remainder = f"rounded at {args.bits} bits"
+    else:
+        remainder = "kept at the model's own precision"
+    # Resolved from the tokenizer once it is read, so only said here (D-082).
+    packing = (
+        "staggered if the tokenizer begins every text with its beginning of "
+        "sequence token, else filter"
+        if args.packing is None
+        else args.packing
+    )
     lines = [
         "",
         f"  {'model':<{_LABEL}}{args.model}",
         f"  {'scheme':<{_LABEL}}{width}, {group}, {symmetry.value}, scale {scale}",
         f"  {'calibration':<{_LABEL}}{args.calibration}, {samples} sequences of "
         f"{sequence} tokens, batches of {batch}{split}",
+        f"  {'sequences':<{_LABEL}}{packing}",
         f"  {'tuning':<{_LABEL}}{steps} steps per block",
+        f"  {'outside blocks':<{_LABEL}}{remainder}",
         f"  {'writing to':<{_LABEL}}{args.output_dir}"
         if args.output_dir is not None
         else f"  {'writing to':<{_LABEL}}nothing, a dry run",
@@ -560,8 +606,10 @@ def _quantize(args: argparse.Namespace) -> int:
             average_bits=args.average_bits,
             candidate_bits=candidates,
             remainder_bits=args.remainder_bits,
+            dense_remainder=False if args.round_remainder else None,
             tuning=_tuning(args),
             calibration=args.calibration,
+            packing=args.packing,
             export_format=args.format,
             min_block_coverage=0.0 if args.allow_dense else api.MIN_BLOCK_COVERAGE,
             seed=args.seed,
@@ -606,6 +654,7 @@ def _dry_run(
         average_bits=args.average_bits,
         candidate_bits=candidates,
         remainder_bits=args.remainder_bits,
+        dense_remainder=False if args.round_remainder else None,
         tuning=tuning,
         memory_budget=budget,
     )
@@ -652,7 +701,7 @@ def _evaluate(args: argparse.Namespace) -> int:
         context_window,
         evaluate_zeroshot,
     )
-    from mround.pipeline.loader import load_model  # noqa: PLC0415
+    from mround.pipeline.loader import load_model, model_positions  # noqa: PLC0415
 
     try:
         # allow_quantized because scoring a quantized checkpoint is the entire
@@ -660,10 +709,18 @@ def _evaluate(args: argparse.Namespace) -> int:
         # quantizes a quantized model by accident.
         bundle = load_model(args.model, allow_quantized=True)
         if perplexity:
+            # The usual 2,048 token window, or the model's own positions where
+            # they are fewer, as GPT-2's 1,024 are: MLX reads past the end of
+            # a table of positions without an error (MEMORY.md D-071). The
+            # line printed says which window was scored.
+            positions = model_positions(bundle.config)
             measured = evaluate_perplexity(
                 bundle.model,
                 bundle.tokenizer,
                 dataset=args.dataset,
+                seq_len=_PERPLEXITY_WINDOW
+                if positions is None
+                else min(_PERPLEXITY_WINDOW, positions),
                 max_tokens=args.max_tokens,
             )
             print(f"  {measured.describe()}", flush=True)

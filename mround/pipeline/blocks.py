@@ -28,20 +28,25 @@ state off a block and not merely to call it. It is removed in a ``finally``, so 
 failure mid-capture leaves the model as it was found.
 
 **One block's activations are resident at a time.** The alternative, recording
-every block in a single pass, is one forward instead of many and costs the depth
-of the model in memory. On anything past a few billion parameters that is the
-difference between running and not, so blocks are captured once at the entrance
-and then propagated: the output of block N becomes the input of block N+1.
+every block's activations in a single pass, is one forward instead of many and
+costs the depth of the model in memory. On anything past a few billion
+parameters that is the difference between running and not, so the hidden states
+are captured once at the entrance and then propagated: the output of block N
+becomes the input of block N+1.
 
-Reusing the auxiliary arguments down the stack is the part of that which is an
-assumption rather than a guarantee. Sliding-window architectures build two masks
-and choose between them per layer, so a model can hand different blocks different
-masks. `scripts/probe_blocks.py` checks it at both ends of the stack rather than
-between one adjacent pair, since an alternating pattern would agree between
-blocks zero and one about half the time by luck.
+**What else a block is handed is each block's own.** A model that mixes kinds
+of layer hands them different masks: Gemma 3's local layers a sliding window
+and its global ones the causal mask, Qwen3.5's linear attention layers none and
+its full attention ones the causal mask (MEMORY.md D-070). So
+:func:`capture_stack_arguments` records every block's arguments in one pass of
+the model's own loop, each block standing in as a pass through: nothing is
+computed, nothing but the arguments is held, and no weight is read. The same
+pass checks the two things propagation rests on, that the loop hands each block
+what the one before it returned and that no argument changes with the hidden
+states, and refuses a model on which either fails.
 
-Specification: DOCUMENTATION.md section 7 and MEMORY.md D-023. The tuning loop
-that consumes all of this lives in ``runner.py``.
+Specification: DOCUMENTATION.md section 7 and MEMORY.md D-023 and D-070. The
+tuning loop that consumes all of this lives in ``runner.py``.
 """
 
 from __future__ import annotations
@@ -49,6 +54,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import functools
+import itertools
 from typing import TYPE_CHECKING, Any
 
 from mround.exceptions import ArchitectureError
@@ -62,15 +68,20 @@ if TYPE_CHECKING:
 __all__ = [
     "ActivationCache",
     "BlockRef",
+    "StackArguments",
     "apply_block",
     "block_output",
     "capture_block_inputs",
+    "capture_stack_arguments",
     "checkpointed_blocks",
     "discover_blocks",
     "iter_quantizable_linears",
     "iter_quantizable_modules",
     "piece_bounds",
+    "predicate_action",
+    "refuse_acting_predicate",
     "require_batch_free",
+    "same_argument",
 ]
 
 # A stack of one is a module that happens to live in a list, not a block stack.
@@ -104,8 +115,9 @@ class ActivationCache:
     The hidden state is separated from everything else the block was called
     with. That split is the whole point: the hidden state is what changes from
     block to block and what the loss is computed against, while the mask, the
-    position information, and the cache are shared down the stack and are passed
-    back exactly as they arrived. Nothing here interprets them.
+    position information, and the cache are the block's own, as the model's
+    loop handed them, and are passed back exactly as they arrived. Nothing here
+    interprets them.
 
     Attributes:
         inputs: Hidden states entering the block, one per calibration batch.
@@ -144,6 +156,42 @@ class ActivationCache:
         activations.
         """
         return sum(int(a.nbytes) for a in (*self.inputs, *self.outputs))
+
+
+@dataclasses.dataclass(slots=True)
+class StackArguments:
+    """What the model's own loop hands every block besides its hidden state.
+
+    Recorded by :func:`capture_stack_arguments` in one pass of the loop, so that
+    each block is tuned and propagated with its own mask rather than block
+    zero's (MEMORY.md D-070).
+
+    Attributes:
+        inputs: The hidden states entering block zero, one per batch.
+        args: For each block in stack order, its remaining positional arguments,
+            one tuple per batch.
+        kwargs: For each block in stack order, its keyword arguments, one
+            mapping per batch.
+    """
+
+    inputs: list[mx.array]
+    args: list[list[tuple[Any, ...]]]
+    kwargs: list[list[dict[str, Any]]]
+
+    def own(self) -> list[int]:
+        """The blocks handed anything other than what block zero is, by index.
+
+        Read on the first batch: what sets a block's arguments apart is the
+        kind of layer it is, which no batch changes.
+        """
+        import mlx.core as mx  # noqa: PLC0415
+
+        first = (self.args[0][0], self.kwargs[0][0])
+        return [
+            index
+            for index in range(1, len(self.args))
+            if not same_argument(mx, (self.args[index][0], self.kwargs[index][0]), first)
+        ]
 
 
 class _CapturedCall(Exception):  # noqa: N818
@@ -258,6 +306,63 @@ def _checkpointed_type() -> type:
             return self._checkpointed(*args, **kwargs)
 
     return _Checkpointed
+
+
+class _Calls:
+    """The calls the pass through stand ins receive, in the order they arrive.
+
+    A plain object rather than a list, because a module keeps any list it is
+    given among its children, and this has to stay outside the model's tree.
+    """
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[int, tuple[Any, ...], dict[str, Any]]] = []
+
+    def __call__(self, index: int, args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
+        self.calls.append((index, args, kwargs))
+
+
+@functools.cache
+def _pass_through_type() -> type:
+    """Build the pass through stand in class on first use, as the recorder is."""
+    from mlx import nn as nn_  # noqa: PLC0415
+
+    class _PassThrough(nn_.Module):  # type: ignore[misc]
+        """Stands where a block sits, records its call, and hands the hidden state on.
+
+        Nothing is computed: the hidden state goes on as it came, or scaled by
+        ``factor`` for the pass that checks no argument depends on it. The last
+        block's stand in unwinds the forward instead, before the head, so a
+        pass costs the embeddings and the model's own loop. Attribute lookups
+        go to the block it displaced, for the reason the recording stand in
+        gives.
+        """
+
+        def __init__(
+            self, wrapped: Any, index: int, calls: _Calls, *, last: bool, factor: float
+        ) -> None:
+            super().__init__()
+            self._wrapped = wrapped
+            self._index = index
+            self._calls = calls
+            self._last = last
+            self._factor = factor
+
+        def __getattr__(self, key: str) -> Any:
+            """Answer as the displaced block would. See :func:`_delegated`."""
+            return _delegated(self, key)
+
+        def __call__(self, *args: Any, **kwargs: Any) -> Any:
+            """Record, then hand the hidden state on, or unwind at the last block."""
+            self._calls(self._index, args, kwargs)
+            if self._last:
+                raise _CapturedCall(args, kwargs)
+            if not args:
+                return None
+            hidden = args[0]
+            return hidden if self._factor == 1 else hidden * self._factor
+
+    return _PassThrough
 
 
 @contextlib.contextmanager
@@ -533,6 +638,221 @@ def capture_block_inputs(
     return cache
 
 
+def capture_stack_arguments(
+    model: nn.Module, blocks: Iterable[BlockRef], batches: Iterable[mx.array]
+) -> StackArguments:
+    """Record what the model's own loop hands every block, in one pass a batch.
+
+    Every block is replaced by a stand in that records its call and hands the
+    hidden state on unchanged, so the loop runs as the model wrote it, builds
+    every mask it builds and chooses between them per layer, while no block is
+    computed, no activation but block zero's input is kept, and no weight is
+    read: a lazily loaded model stays on disk. The last block's stand in
+    unwinds the forward before the head. The blocks are restored on every path.
+
+    Two things propagation rests on are checked on the way, and a model failing
+    either is refused rather than tuned against the wrong inputs: the loop calls
+    each block once, in stack order, handing each the hidden state the one
+    before it returned; and, on the first batch run again with every stand in
+    doubling the hidden state it hands on, no block's other arguments change,
+    since an argument computed from the blocks before it is not one a recording
+    can reproduce once those blocks are quantized (MEMORY.md D-070).
+
+    Args:
+        model: A loaded MLX model.
+        blocks: Its block stack, as :func:`discover_blocks` returns it.
+        batches: Tokenized calibration batches.
+
+    Returns:
+        Block zero's inputs and every block's own arguments, batch by batch.
+
+    Raises:
+        ArchitectureError: If the loop does not call every block once in order,
+            hands a block something other than what the one before it returned,
+            hands it an argument that changes with the hidden states, or cannot
+            run with its blocks standing in.
+    """
+    import mlx.core as mx  # noqa: PLC0415
+
+    blocks = list(blocks)
+    stack = StackArguments(inputs=[], args=[[] for _ in blocks], kwargs=[[] for _ in blocks])
+    for position, batch in enumerate(batches):
+        calls = _stack_pass(mx, model, blocks, batch, factor=1)
+        _require_stream(mx, calls, blocks)
+        for index, args, kwargs in calls:
+            if index == 0:
+                stack.inputs.append(args[0])
+            stack.args[index].append(tuple(args[1:]))
+            stack.kwargs[index].append(dict(kwargs))
+        # Materialized now, as the capture at one block does: these reach back
+        # through the embeddings and the mask construction of this batch.
+        mx.eval(
+            [
+                *_arrays_in(mx, stack.inputs[-1]),
+                *_arrays_in(mx, [stack.args[index][-1] for index in range(len(blocks))]),
+                *_arrays_in(mx, [stack.kwargs[index][-1] for index in range(len(blocks))]),
+            ]
+        )
+        if position == 0:
+            doubled = _stack_pass(mx, model, blocks, batch, factor=2)
+            _require_independent(mx, calls, doubled, blocks)
+    return stack
+
+
+def _stack_pass(
+    mx: Any, model: nn.Module, blocks: list[BlockRef], batch: mx.array, *, factor: float
+) -> list[tuple[int, tuple[Any, ...], dict[str, Any]]]:
+    """One forward with every block standing in, and the calls they received."""
+    from mlx.utils import tree_unflatten  # noqa: PLC0415
+
+    stand_in = _pass_through_type()
+    calls = _Calls()
+    last = len(blocks) - 1
+    original = tree_unflatten([(block.name, block.module) for block in blocks])
+    model.update_modules(
+        tree_unflatten(
+            [
+                (
+                    block.name,
+                    stand_in(block.module, index, calls, last=index == last, factor=factor),
+                )
+                for index, block in enumerate(blocks)
+            ]
+        )
+    )
+    try:
+        model(batch)
+    except _CapturedCall:
+        pass
+    except ArchitectureError:
+        raise
+    except Exception as exc:
+        msg = (
+            f"the model's own loop failed with every block standing in as a pass "
+            f"through ({type(exc).__name__}: {exc}). A loop that needs more from a "
+            f"block than the hidden state it returns, such as keys and values "
+            f"handed on to later blocks, is not one the block loop supports "
+            f"(MEMORY.md D-070)."
+        )
+        raise ArchitectureError(msg) from exc
+    else:
+        msg = (
+            f"the forward pass completed without reaching {blocks[last].name!r}. "
+            f"The block was found by walking the module tree but is not on the "
+            f"path the model actually executes."
+        )
+        raise ArchitectureError(msg)
+    finally:
+        model.update_modules(original)
+
+    order = [index for index, _, _ in calls.calls]
+    if order != list(range(len(blocks))):
+        msg = (
+            f"the model's loop called its blocks in the order {order[:12]} rather "
+            f"than once each from 0 to {last}. The block loop propagates each "
+            f"block's output into the next, which is right only for a loop that "
+            f"runs the stack in order (MEMORY.md D-070)."
+        )
+        raise ArchitectureError(msg)
+    for index, args, _ in calls.calls:
+        if not args:
+            msg = (
+                f"{blocks[index].name!r} was called with keyword arguments only. "
+                f"MRound identifies the hidden state as the first positional "
+                f"argument, which every mlx-lm decoder block uses."
+            )
+            raise ArchitectureError(msg)
+        _hidden_state(mx, args[0], what=f"the first argument to {blocks[index].name!r}")
+    return calls.calls
+
+
+def _require_stream(
+    mx: Any, calls: list[tuple[int, tuple[Any, ...], dict[str, Any]]], blocks: list[BlockRef]
+) -> None:
+    """Refuse a loop that hands a block anything but what the one before returned.
+
+    In this pass every stand in returns the hidden state it was handed, so each
+    block must be handed the same array as the block before it, or one equal to
+    it: anything else is the loop transforming the stream between blocks, which
+    propagation would leave out.
+    """
+    for (_, before, _), (index, after, _) in itertools.pairwise(calls):
+        handed, received = before[0], after[0]
+        if received is handed:
+            continue
+        if (
+            received.shape == handed.shape
+            and received.dtype == handed.dtype
+            and bool(mx.array_equal(received, handed))
+        ):
+            continue
+        msg = (
+            f"{blocks[index].name!r} is handed something other than the hidden "
+            f"state {blocks[index - 1].name!r} returned: the model's loop changes "
+            f"the stream between its blocks, and propagating each block's output "
+            f"into the next would leave that change out (MEMORY.md D-070)."
+        )
+        raise ArchitectureError(msg)
+
+
+def _require_independent(
+    mx: Any,
+    calls: list[tuple[int, tuple[Any, ...], dict[str, Any]]],
+    doubled: list[tuple[int, tuple[Any, ...], dict[str, Any]]],
+    blocks: list[BlockRef],
+) -> None:
+    """Refuse an argument that changes when the hidden states do."""
+    for (index, args, kwargs), (_, args_doubled, kwargs_doubled) in zip(
+        calls, doubled, strict=True
+    ):
+        if same_argument(mx, (args[1:], kwargs), (args_doubled[1:], kwargs_doubled)):
+            continue
+        msg = (
+            f"{blocks[index].name!r} is handed an argument that changes with the "
+            f"hidden states of the blocks before it. A recording made from the "
+            f"original model cannot stand in for it once those blocks are "
+            f"quantized, so the block loop does not support this architecture "
+            f"yet (MEMORY.md D-070)."
+        )
+        raise ArchitectureError(msg)
+
+
+def same_argument(mx: Any, one: Any, other: Any) -> bool:
+    """Whether two arguments a block is handed are the same, value for value.
+
+    Arrays are the same when shape, dtype and every element agree; tuples,
+    lists and dictionaries when their members do, in order and by key;
+    anything else when it compares equal, which ``None``, strings such as
+    ``"causal"`` and numbers do by value and other objects only to
+    themselves. That last is deliberate: an object made afresh by every
+    forward is not one a recording can stand in for.
+    """
+    if isinstance(one, mx.array) or isinstance(other, mx.array):
+        return (
+            isinstance(one, mx.array)
+            and isinstance(other, mx.array)
+            and one.shape == other.shape
+            and one.dtype == other.dtype
+            and bool(mx.array_equal(one, other, equal_nan=True))
+        )
+    if isinstance(one, list | tuple):
+        return (
+            type(one) is type(other)
+            and len(one) == len(other)
+            and all(same_argument(mx, a, b) for a, b in zip(one, other, strict=True))
+        )
+    if isinstance(one, dict):
+        return (
+            isinstance(other, dict)
+            and one.keys() == other.keys()
+            and all(same_argument(mx, one[key], other[key]) for key in one)
+        )
+    try:
+        return type(one) is type(other) and bool(one == other)
+    except Exception:
+        return False
+
+
 def apply_block(
     module: nn.Module, cache: ActivationCache, *, in_place: bool = False
 ) -> list[mx.array]:
@@ -678,6 +998,65 @@ def iter_quantizable_linears(block: nn.Module) -> Iterator[tuple[str, nn.Module]
             yield name, module
 
 
+def predicate_action(model: nn.Module) -> tuple[str, Any] | None:
+    """The first of a model's own layers its quantization predicate acts on.
+
+    Several ``mlx-lm`` architectures define ``quant_predicate``, which
+    ``mlx-lm`` consults for every module it is about to quantize: ``True``
+    quantizes the module as asked, ``False`` leaves it dense, and a dictionary
+    quantizes it with other settings, such as a mixture of experts router kept
+    at 8 bits. MRound does not honor those answers yet (MEMORY.md Q-010 and
+    D-068), so what matters is whether this model has a module for which the
+    answer is anything but ``True``. Gemma 4's predicate, for one, speaks only
+    for routers, and a dense Gemma 4 has none, so on it the predicate does
+    nothing; a property that answers ``None``, as dense Qwen3.5's does, defines
+    no predicate at all.
+
+    Every module ``mlx-lm`` could quantize is asked, by the path and with the
+    module ``mlx-lm`` would pass, whatever its shape.
+
+    Args:
+        model: A loaded MLX model.
+
+    Returns:
+        The path of the first module, in path order, the predicate leaves dense
+        or quantizes differently, and its answer; ``None`` when it answers
+        ``True`` for every module or the model defines none.
+    """
+    predicate = getattr(model, "quant_predicate", None)
+    if predicate is None:
+        return None
+    for path, module in sorted(model.named_modules()):
+        if not path or not hasattr(module, "to_quantized"):
+            continue
+        answer = predicate(path, module)
+        if answer is not True:
+            return path, answer
+    return None
+
+
+def refuse_acting_predicate(model: nn.Module) -> None:
+    """Refuse a model whose quantization predicate acts on one of its layers.
+
+    Raises:
+        ArchitectureError: Naming the first such layer and the predicate's
+            answer for it.
+    """
+    acted = predicate_action(model)
+    if acted is None:
+        return
+    path, answer = acted
+    asked = "left dense" if answer is False else f"quantized with {answer!r}"
+    msg = (
+        f"this architecture's own quantization predicate asks for {path} to be "
+        f"{asked}. It exists to protect layers that must not be quantized or "
+        "must be quantized differently; MRound does not yet honor it, and "
+        "ignoring it would produce a checkpoint that loads and generates "
+        "nonsense. See MEMORY.md Q-010 and D-068."
+    )
+    raise ArchitectureError(msg)
+
+
 def iter_quantizable_modules(
     model: nn.Module, *, group_size: int
 ) -> Iterator[tuple[str, nn.Module, bool]]:
@@ -704,22 +1083,15 @@ def iter_quantizable_modules(
         ``(dotted_path, module, eligible)``, sorted by path.
 
     Raises:
-        ArchitectureError: If the model exposes its own quantization predicate,
-            which several architectures do to protect layers that must not be
-            quantized. Honoring it needs a deliberate decision per architecture
-            rather than a silent override.
+        ArchitectureError: If the model's own quantization predicate acts on one
+            of its layers (:func:`predicate_action`), which several
+            architectures use to protect layers that must not be quantized or
+            must be quantized differently. Honoring it needs a deliberate
+            decision per architecture rather than a silent override.
     """
     import mlx.nn as nn_  # noqa: PLC0415
 
-    if getattr(model, "quant_predicate", None) is not None:
-        msg = (
-            "this architecture ships its own quantization predicate, which "
-            "exists to protect layers that must not be quantized or must be "
-            "quantized differently. MRound does not yet honor it, and ignoring "
-            "it would produce a checkpoint that loads and generates nonsense. "
-            "See MEMORY.md Q-010."
-        )
-        raise ArchitectureError(msg)
+    refuse_acting_predicate(model)
 
     for path, module in sorted(model.named_modules()):
         if not path or not isinstance(module, nn_.Linear | nn_.Embedding):

@@ -47,6 +47,7 @@ if TYPE_CHECKING:
     from collections.abc import Collection, Iterator, Mapping, Sequence
 
     from mround.formats.mlx_export import QuantizedLayer
+    from mround.pipeline.calibration import Packing
     from mround.pipeline.loader import ModelBundle
     from mround.pipeline.runner import BlockResult, RunSummary
     from mround.pipeline.scoring import ScoringProgress
@@ -55,6 +56,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "Coverage",
+    "KeptRemainderResult",
     "QuantScheme",
     "QuantizeResult",
     "RoundToNearestResult",
@@ -64,6 +66,7 @@ __all__ = [
     "TuningConfig",
     "block_coverage",
     "default_scale_init",
+    "keep_remainder_dense",
     "plan_mixed_precision",
     "predict_memory",
     "quantize",
@@ -287,15 +290,20 @@ def block_coverage(model: Any, group_size: int, *, expected_blocks: int | None =
     return Coverage(total=total, blocked=tuple(blocked))
 
 
-def _refuse_unrunnable(export_format: str, holdout_batches: int) -> None:
+def _refuse_unrunnable(
+    export_format: str, holdout_batches: int, packing: str | None = None
+) -> None:
     """Refuse a request no run can honor, before anything is loaded.
 
     Raises:
         UnsupportedSchemeError: If ``export_format`` is not implemented.
         CalibrationError: If ``holdout_batches`` is negative, which would
-            otherwise surface as a division by zero inside the first block.
+            otherwise surface as a division by zero inside the first block,
+            or ``packing`` is given and names none of :class:`Packing`'s
+            values, which would otherwise surface once the model had loaded.
     """
     from mround.exceptions import CalibrationError, UnsupportedSchemeError  # noqa: PLC0415
+    from mround.pipeline.calibration import Packing  # noqa: PLC0415
 
     if export_format != "mlx":
         msg = (
@@ -306,6 +314,41 @@ def _refuse_unrunnable(export_format: str, holdout_batches: int) -> None:
     if holdout_batches < 0:
         msg = f"holdout_batches must be zero or more, got {holdout_batches}"
         raise CalibrationError(msg)
+    if packing is not None and packing not in set(Packing):
+        known = ", ".join(repr(str(value)) for value in Packing)
+        msg = f"packing must be one of {known}, not {packing!r}"
+        raise CalibrationError(msg)
+
+
+def _resolve_packing(tokenizer: Any, packing: str | None) -> Packing:
+    """The packing a run calibrates with, said once the tokenizer is read.
+
+    The one asked for, or, unasked, the tokenizer's default, as the remainder
+    is resolved from the run's shape: staggered where every text opens with
+    the beginning of sequence token, the reference's rule elsewhere (D-082).
+    """
+    from mround.pipeline.calibration import Packing, default_packing  # noqa: PLC0415
+
+    default = default_packing(tokenizer)
+    used = default if packing is None else Packing(packing)
+    print(f"  {_describe_packing(used, default, asked=packing is not None)}", flush=True)
+    return used
+
+
+def _describe_packing(used: Packing, default: Packing, *, asked: bool) -> str:
+    """The line a run says its calibration sequences in, once the tokenizer is read."""
+    if asked:
+        here = "the default here too" if used is default else f"the default here is {default}"
+        return f"calibration: {used}, as asked; {here}"
+    if used == "staggered":
+        return (
+            "calibration: staggered, the default for a tokenizer that begins every text "
+            "with its beginning of sequence token"
+        )
+    return (
+        "calibration: filter, the reference's, the default for a tokenizer that puts "
+        "no token of its own before a text"
+    )
 
 
 def _refuse_unusable_plan(
@@ -374,13 +417,14 @@ def quantize(
     candidate_bits: Sequence[int] = (2, 3, 4),
     sensitivity_gradients: str = "auto",
     remainder_bits: int | None = None,
-    dense_remainder: bool = False,
+    dense_remainder: bool | None = None,
     scoring_samples: int | None = None,
     scoring_seq_len: int | None = None,
     scoring_batch_size: int | None = None,
     scheme: QuantScheme | None = None,
     tuning: TuningConfig | None = None,
     calibration: str = "auto",
+    packing: str | None = None,
     export_format: str = "mlx",
     quantized_inputs: bool = True,
     holdout_batches: int = 0,
@@ -446,25 +490,47 @@ def quantize(
             the average, ties toward more bits. The tie direction is a
             measurement: a tied output head at the lower width cost five
             times the perplexity (D-034). Ignored without ``average_bits``.
-        dense_remainder: Leave the tensors outside the block loop at the
-            model's own precision instead of quantizing them. Off by default
-            and deliberately so: D-019 exists because a tied-embedding model
-            that keeps its largest tensor at full precision is barely
-            compressed at all, and on Qwen2.5-0.5B that tensor is 27.6 percent
-            of the weights. This exists as a comparison control. Intel
-            AutoRound leaves the output head dense on a tied model and refuses
-            to do otherwise (``set_layer_config`` resets ``quant_lm_head`` to
-            false when ``tie_word_embeddings`` is set, in both 0.14.2 and
-            0.15.0), and it never quantizes embeddings outside its GGUF path,
-            so matching its coverage can only be done from this side. A run
-            with this on measures the block algorithm; a run without it
-            measures the product.
+        dense_remainder: Whether the tensors outside the block loop, the
+            embeddings and an untied output head, stay at the model's own
+            precision. ``None``, the default, keeps them so in a uniform run
+            and rounds them in a mixed run at the width ``remainder_bits``
+            resolves to (D-034); ``True`` keeps them in a mixed run too, and
+            ``False`` rounds a uniform run's at ``bits``, as ``mlx-lm``'s own
+            conversion does, for a checkpoint of its size. Kept by default
+            since 2026-12-03 (MEMORY.md D-080), where D-019 had rounded them:
+            measured on nineteen families at 4 bits, rounding them was 89 to
+            99 percent of what MRound's checkpoints of GPT-2, Pythia, SmolLM3
+            and Phi-4-mini lost, on the logarithm of perplexity, and the 0.46
+            to 8.5 bits per weight more that keeping them costs is the
+            reference's own choice. Intel AutoRound leaves the output head
+            dense on a tied model and refuses to do otherwise
+            (``set_layer_config`` resets ``quant_lm_head`` to false when
+            ``tie_word_embeddings`` is set, in both 0.14.2 and 0.15.0), and it
+            never quantizes embeddings outside its GGUF path. A checkpoint
+            made with them rounded can be given them back without tuning
+            again, by :func:`keep_remainder_dense`.
         scheme: A fully specified scheme, overriding ``bits``, ``group_size``,
             ``symmetry`` and ``scale_init``.
         tuning: How the learned rounding is optimized. ``None`` uses the
             standard recipe.
         calibration: Corpus identifier, or ``"auto"`` for the project
             default, ``pile-10k`` (the reference's), whatever the model.
+        packing: How the corpus's documents become the tuning's sequences,
+            one of :class:`~mround.pipeline.calibration.Packing`'s values.
+            ``"filter"``, the reference's, keeps documents of at least
+            ``seq_len`` tokens, each cut to it, so that every sequence opens
+            a document; ``"concat"`` joins documents end to end, as the
+            reference's ``concat`` option does; ``"staggered"`` keeps
+            ``"filter"``'s documents but starts every other sequence a few
+            tokens into its document without the beginning of sequence
+            token, as a window of an evaluation that does not open a text
+            starts (MEMORY.md D-079). ``None`` resolves from the tokenizer:
+            ``"staggered"`` where it begins every text with that token, since
+            a tuning on ``"filter"`` alone was seen to fail on text that does
+            not open with it, and ``"filter"`` elsewhere
+            (:func:`~mround.pipeline.calibration.default_packing`, D-082).
+            Recorded, resolved, with the corpus's hash. A mixed run's scoring
+            pass reads the corpus by ``"filter"`` whatever this is.
         export_format: ``"mlx"``. GGUF is planned (ROADMAP.md Phase 4) and
             refused until then.
         quantized_inputs: Tune each block against the activations the already
@@ -553,8 +619,8 @@ def quantize(
             given without ``average_bits``, with a width off ``candidate_bits``
             or over layers other than the ones a scored plan would cover.
         ArchitectureError: If the model cannot be loaded or walked.
-        CalibrationError: If the corpus cannot be built, or
-            ``holdout_batches`` is negative.
+        CalibrationError: If the corpus cannot be built, ``packing`` names
+            none of its values, or ``holdout_batches`` is negative.
         UnsupportedSchemeError: If ``export_format`` cannot represent the scheme
             faithfully, or if a requested feature is not implemented yet.
         MemoryBudgetError: If the run is predicted to need more memory than
@@ -572,11 +638,11 @@ def quantize(
         build_calibration_set,
     )
     from mround.pipeline.device import reset_peak_memory  # noqa: PLC0415
-    from mround.pipeline.loader import load_model  # noqa: PLC0415
+    from mround.pipeline.loader import load_model, require_positions  # noqa: PLC0415
     from mround.pipeline.runner import QuantizationRunner  # noqa: PLC0415
     from mround.planner.memory import RunShape  # noqa: PLC0415
 
-    _refuse_unrunnable(export_format, holdout_batches)
+    _refuse_unrunnable(export_format, holdout_batches, packing)
     _refuse_unusable_plan(plan, average_bits, candidate_bits)
 
     resolved, widths = _resolve_scheme(
@@ -610,6 +676,8 @@ def quantize(
         scoring_samples=scoring_samples,
         scoring_seq_len=scoring_seq_len,
         scoring_batch_size=scoring_batch_size,
+        # Resolved by the shape, as the run resolves it, and read back from it
+        # by everything below that acts on it.
         dense_remainder=dense_remainder,
     )
     if plan is not None:
@@ -636,7 +704,8 @@ def quantize(
     # Lazily: the block loop reads one block's weights at a time and releases
     # each block once it is quantized, so the model is never resident whole.
     bundle = load_model(model, lazy=True)
-    _refuse_remote_code(bundle.config)
+    _refuse_acting_predicate(bundle.model)
+    require_positions(bundle.config, tuning.seq_len, what="calibration sequences")
     memory = _check_memory_loaded(
         bundle, config, memory, run_shape, budget=memory_budget, enforce=memory_check
     )
@@ -648,6 +717,7 @@ def quantize(
     calibration_set = build_calibration_set(
         bundle.tokenizer,
         source=corpus,
+        packing=_resolve_packing(bundle.tokenizer, packing),
         n_samples=tuning.n_samples,
         seq_len=tuning.seq_len,
         batch_size=tuning.batch_size,
@@ -718,7 +788,7 @@ def quantize(
         destination,
         quantized,
         remainder_scheme,
-        dense_remainder=dense_remainder,
+        dense_remainder=run_shape.dense_remainder,
         model=model,
     )
     # The run's peak is the whole run's from here, the export included.
@@ -733,8 +803,12 @@ def quantize(
         json.dumps(
             {
                 "model": str(model),
+                # The snapshot of a Hub repository the weights were read from,
+                # from 2026-11-29; None for a local directory (D-072).
+                "model_revision": bundle.revision,
                 "scheme": dataclasses.asdict(resolved),
-                "dense_remainder": dense_remainder,
+                # Resolved: what the run did, whether asked or the default.
+                "dense_remainder": run_shape.dense_remainder,
                 # Recorded because it changes how every block was tuned and
                 # cannot be recovered from the weights (D-043).
                 "per_layer_recipe": per_layer_recipe,
@@ -744,6 +818,7 @@ def quantize(
                 "tuning": dataclasses.asdict(tuning),
                 "calibration": {
                     "source": calibration_set.source,
+                    # Resolved: what the run did, whether asked or the default.
                     "packing": str(calibration_set.packing),
                     "n_samples": calibration_set.n_samples,
                     "seq_len": calibration_set.seq_len,
@@ -762,6 +837,12 @@ def quantize(
                 "result": {
                     "blocks": len(summary.blocks),
                     "reverted": summary.reverted,
+                    # The blocks handed a mask of their own rather than block
+                    # zero's, from 2026-11-29 (D-070).
+                    "own_arguments": list(summary.own_arguments),
+                    # From 2026-12-01: the modules whose gated delta rule ran
+                    # chunked while the blocks were tuned (MEMORY.md D-077).
+                    "chunked_recurrences": list(summary.chunked_recurrences),
                     "mean_improvement": summary.mean_improvement,
                     "total_seconds": summary.total_seconds,
                     "peak_memory_bytes": summary.peak_memory_bytes,
@@ -845,7 +926,7 @@ def quantize_round_to_nearest(
     bits: int = 4,
     group_size: int = 64,
     symmetry: Symmetry = Symmetry.SYMMETRIC,
-    dense_remainder: bool = False,
+    dense_remainder: bool = True,
 ) -> RoundToNearestResult:
     """Quantize a model without learning anything, and write a checkpoint.
 
@@ -869,10 +950,11 @@ def quantize_round_to_nearest(
         symmetry: Signed or unsigned code range.
         dense_remainder: Round only the linear layers inside the transformer
             blocks, the ones :func:`quantize`'s block loop tunes, and leave
-            every tensor outside them at the model's own precision, as
-            :func:`quantize` does with the same flag. Off by default, for the
-            reason :func:`quantize` gives; on, this is the baseline of a run
-            made with it, rounding the same tensors (MEMORY.md D-054).
+            every tensor outside them at the model's own precision, as a
+            uniform :func:`quantize` run does by default, so that this is its
+            baseline, rounding the same tensors (MEMORY.md D-054, D-080).
+            ``False`` rounds the tensors outside the blocks too, as a run given
+            ``dense_remainder=False`` does.
 
     Returns:
         Where the checkpoint went, and what was and was not quantized.
@@ -895,7 +977,7 @@ def quantize_round_to_nearest(
     destination = Path(output_dir)
     reset_peak_memory()
     bundle = load_model(model)
-    _refuse_remote_code(bundle.config)
+    _refuse_acting_predicate(bundle.model)
 
     quantized: dict[str, QuantizedLayer] = {}
     skipped: list[tuple[str, str]] = []
@@ -938,6 +1020,250 @@ def quantize_round_to_nearest(
         stored_bytes=storage.stored_bytes,
         original_bytes=storage.original_bytes,
     )
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class KeptRemainderResult:
+    """What :func:`keep_remainder_dense` wrote.
+
+    Attributes:
+        output_dir: Where the checkpoint was written.
+        source: The checkpoint its block layers were read from.
+        config_path: Its run record: the source's, with what describes the
+            checkpoint changed and how it was made under ``kept_remainder``.
+        storage: What it costs, counting everything it holds.
+        skipped: Module paths left dense, with the reason.
+        blocks: The block layers carried over from the source.
+    """
+
+    output_dir: Path
+    source: Path
+    config_path: Path
+    storage: Storage
+    skipped: tuple[tuple[str, str], ...]
+    blocks: int
+
+    def describe(self) -> str:
+        """One line summarizing what actually happened."""
+        return (
+            f"{self.blocks} block layers carried over, {len(self.skipped)} left dense, "
+            f"{self.storage.bits_per_weight:.2f} bits per weight overall "
+            f"({self.storage.compression:.2f}x smaller)"
+        )
+
+
+def keep_remainder_dense(
+    checkpoint: str | Path,
+    *,
+    output_dir: str | Path,
+    model: str | Path | None = None,
+) -> KeptRemainderResult:
+    """Write a checkpoint's tensors outside its blocks dense, without tuning again.
+
+    A run's blocks do not depend on what it does with the tensors outside its
+    block loop: it rounds them, or keeps them, after the loop has tuned every
+    block, and the embedding the loop reads is the original's either way. So a
+    uniform checkpoint made with them rounded, by ``dense_remainder=False`` or
+    by any uniform run before 2026-12-03 (MEMORY.md D-019), holds every block
+    layer that a run at today's default would tune. This writes the checkpoint
+    that run would have written (D-080): its block layers read back out of the
+    source exactly as they were stored, and everything else from the original
+    model.
+
+    Args:
+        checkpoint: A directory :func:`quantize` wrote, with its
+            ``mround_run.json``.
+        output_dir: Where to write the result, which is not ``checkpoint``.
+        model: Where to read the original model, or ``None`` for where the
+            run record says the run read it. A Hub snapshot other than the one
+            the run read is refused.
+
+    Returns:
+        Where the checkpoint went, and what it holds.
+
+    Raises:
+        PlatformError: If the host is not a supported Apple Silicon Mac.
+        ExportError: If ``checkpoint`` has no run record, or its run was mixed,
+            asymmetric or already kept these tensors dense, its weights are
+            not what that run would store, ``model`` is another snapshot, or
+            ``output_dir`` is ``checkpoint`` itself.
+        ArchitectureError: If the model cannot be loaded or walked.
+    """
+    _require_supported_host()
+
+    import json  # noqa: PLC0415
+    from datetime import UTC, datetime  # noqa: PLC0415
+
+    from mround.exceptions import ExportError  # noqa: PLC0415
+    from mround.pipeline.device import reset_peak_memory  # noqa: PLC0415
+    from mround.pipeline.loader import load_model  # noqa: PLC0415
+
+    source = Path(checkpoint)
+    destination = Path(output_dir)
+    record_path = source / "mround_run.json"
+    if not record_path.is_file():
+        msg = f"{source} has no mround_run.json, so nothing says how its blocks were made"
+        raise ExportError(msg)
+    if destination.resolve() == source.resolve():
+        msg = f"the checkpoint is read from {source} as it is written, so it cannot go there"
+        raise ExportError(msg)
+    run: dict[str, Any] = json.loads(record_path.read_text(encoding="utf-8"))
+    scheme = _recorded_scheme(run, source)
+
+    started = time.perf_counter()
+    reset_peak_memory()
+    # Lazily: the block layers come from the source, and the original's own
+    # weights for them are never read.
+    bundle = load_model(model if model is not None else run["model"], lazy=True)
+    recorded = run.get("model_revision")
+    if recorded is not None and bundle.revision is not None and bundle.revision != recorded:
+        msg = (
+            f"{source} was tuned from snapshot {recorded}, and {bundle.source} is "
+            f"now at {bundle.revision}: its blocks would sit beside another "
+            f"model's embeddings"
+        )
+        raise ExportError(msg)
+
+    quantized = _stored_block_layers(bundle, source, scheme)
+    dense, skipped, stages, peak, seconds = _finish_checkpoint(
+        bundle,
+        destination,
+        quantized,
+        scheme,
+        dense_remainder=True,
+        model=model if model is not None else run["model"],
+    )
+    storage = _storage(bundle, quantized, dense)
+    before = run.get("result") or {}
+    config_path = destination / "mround_run.json"
+    config_path.write_text(
+        json.dumps(
+            {
+                **run,
+                "dense_remainder": True,
+                # The tuning run's measurements stand, since they are its own;
+                # what describes the checkpoint is this one's.
+                "result": {
+                    **before,
+                    "bits_per_weight": storage.bits_per_weight,
+                    "stored_bytes": storage.stored_bytes,
+                    "skipped": [list(entry) for entry in skipped],
+                },
+                "kept_remainder": {
+                    "from": str(source),
+                    "model": str(model) if model is not None else None,
+                    "recorded": datetime.now(UTC).isoformat(timespec="seconds"),
+                    "block_layers": len(quantized),
+                    "seconds": round(time.perf_counter() - started, 1),
+                    "stage_seconds": seconds,
+                    "peak_memory_bytes": peak,
+                    "memory": stages,
+                    # What the source held of the same, for the comparison.
+                    "rounded": {
+                        "bits_per_weight": before.get("bits_per_weight"),
+                        "stored_bytes": before.get("stored_bytes"),
+                        "skipped": before.get("skipped"),
+                    },
+                },
+            },
+            indent=2,
+            default=str,
+        ),
+        encoding="utf-8",
+    )
+    return KeptRemainderResult(
+        output_dir=destination,
+        source=source,
+        config_path=config_path,
+        storage=storage,
+        skipped=tuple(sorted(skipped)),
+        blocks=len(quantized),
+    )
+
+
+def _recorded_scheme(run: Mapping[str, Any], source: Path) -> QuantScheme:
+    """The one scheme a uniform run's record says every layer of it took.
+
+    Raises:
+        ExportError: If the run was mixed, asymmetric or already kept the
+            tensors outside its blocks dense.
+    """
+    from mround.exceptions import ExportError  # noqa: PLC0415
+
+    if run.get("mixed"):
+        msg = (
+            f"{source} is a mixed run's, whose tensors outside the blocks take the "
+            f"width its plan gives them (D-034); only a uniform run's are kept"
+        )
+        raise ExportError(msg)
+    if run.get("dense_remainder"):
+        msg = f"{source} already keeps the tensors outside its blocks dense"
+        raise ExportError(msg)
+    recorded = run.get("scheme") or {}
+    scheme = QuantScheme(
+        bits=int(recorded["bits"]),
+        group_size=int(recorded["group_size"]),
+        symmetry=Symmetry(recorded["symmetry"]),
+        scale_init=ScaleInit(recorded["scale_init"]),
+    )
+    if scheme.symmetry is not Symmetry.SYMMETRIC:
+        # A stored zero point is a bias divided by a rounded scale, which
+        # need not give back the bias exactly; a symmetric layer's offset is
+        # fixed, so its stored tensors are read back bit for bit.
+        msg = f"{source} is asymmetric, whose zero points cannot be read back exactly"
+        raise ExportError(msg)
+    return scheme
+
+
+def _stored_block_layers(
+    bundle: ModelBundle, source: Path, scheme: QuantScheme
+) -> dict[str, QuantizedLayer]:
+    """Every block layer ``source`` stores, as the run handed it to the export.
+
+    The codes are unpacked and the fixed offset taken off them, and the scale
+    is the stored one, which the export writes as it is: so the export writes
+    each of these layers' three tensors back bit for bit. A layer whose stored
+    biases are not what its scales imply under ``scheme`` is refused, since it
+    would not be.
+
+    Raises:
+        ExportError: If the source stores no block layer, or one whose tensors
+            are not what a symmetric export at ``scheme`` writes.
+    """
+    import mlx.core as mx  # noqa: PLC0415
+
+    from mround.exceptions import ExportError  # noqa: PLC0415
+    from mround.formats.mlx_export import QuantizedLayer, narrow_codes, to_affine  # noqa: PLC0415
+    from mround.formats.packing import unpack_codes  # noqa: PLC0415
+
+    stored: dict[str, Any] = {}
+    for weights in sorted(source.glob("model*.safetensors")):
+        stored.update(mx.load(str(weights)))
+    offset = 2 ** (scheme.bits - 1)
+    layers: dict[str, QuantizedLayer] = {}
+    for path in sorted(_block_linear_paths(bundle)):
+        if f"{path}.scales" not in stored:
+            # A layer the run left dense, whose last dimension the group size
+            # does not divide; the export reports it as it did.
+            continue
+        packed, scales = stored[f"{path}.weight"], stored[f"{path}.scales"]
+        rows, groups = scales.shape
+        codes = unpack_codes(packed, groups * scheme.group_size, scheme.bits).astype(mx.int32)
+        codes = narrow_codes((codes - offset).reshape(rows, groups, scheme.group_size), scheme)
+        scale = scales.reshape(rows, groups, 1)
+        _, biases = to_affine(scale, None, scheme, dtype=scales.dtype)
+        if not mx.array_equal(biases.reshape(rows, groups), stored[f"{path}.biases"]).item():
+            msg = (
+                f"{source}: {path}'s biases are not what a symmetric {scheme.bits} bit "
+                f"export writes beside its scales"
+            )
+            raise ExportError(msg)
+        mx.eval(codes, scale)
+        layers[path] = QuantizedLayer(codes, scale, None, scheme)
+    if not layers:
+        msg = f"{source} stores none of the block layers of {bundle.source}"
+        raise ExportError(msg)
+    return layers
 
 
 def plan_mixed_precision(
@@ -1056,7 +1382,7 @@ def plan_mixed_precision(
     )
     reset_peak_memory()
     bundle = load_model(model)
-    _refuse_remote_code(bundle.config)
+    _refuse_acting_predicate(bundle.model)
     memory = _check_memory_loaded(
         bundle,
         config,
@@ -1094,7 +1420,7 @@ def predict_memory(
     average_bits: float | None = None,
     candidate_bits: Sequence[int] = (2, 3, 4),
     remainder_bits: int | None = None,
-    dense_remainder: bool = False,
+    dense_remainder: bool | None = None,
     scoring_samples: int | None = None,
     scoring_seq_len: int | None = None,
     scoring_batch_size: int | None = None,
@@ -1127,8 +1453,9 @@ def predict_memory(
             with its scoring pass.
         candidate_bits: As :func:`quantize` takes it.
         remainder_bits: As :func:`quantize` takes it.
-        dense_remainder: As :func:`quantize` takes it; a remainder left
-            dense is not rounded, so it holds nothing of its own.
+        dense_remainder: As :func:`quantize` takes it, and resolved as it
+            resolves it; a remainder left dense is not rounded, so it holds
+            nothing of its own.
         scoring_samples: As :func:`quantize` takes it.
         scoring_seq_len: As :func:`quantize` takes it.
         scoring_batch_size: As :func:`quantize` takes it.
@@ -1433,24 +1760,20 @@ def _predict_time(
     return prediction
 
 
-def _refuse_remote_code(config: Mapping[str, Any]) -> None:
-    """Refuse a model whose Python has to travel with its weights.
+def _refuse_acting_predicate(model: Any) -> None:
+    """Refuse, right after loading, a model whose own quantization predicate acts.
+
+    The walk that rounds the remainder refuses it too, but that walk comes
+    after the block loop, so a model that reached it would have spent its
+    whole tuning first (MEMORY.md D-068).
 
     Raises:
-        ArchitectureError: If the configuration names custom modeling code.
+        ArchitectureError: From
+            :func:`mround.pipeline.blocks.refuse_acting_predicate`.
     """
-    from mround.exceptions import ArchitectureError  # noqa: PLC0415
+    from mround.pipeline.blocks import refuse_acting_predicate  # noqa: PLC0415
 
-    if config.get("auto_map") is None:
-        return
-    msg = (
-        "this model carries custom modeling code (auto_map in its config), "
-        "whose Python files have to travel with the checkpoint. MRound does "
-        "not copy them yet, so the result would load only where the original "
-        "already is. Point it at a local snapshot directory and copy the .py "
-        "files across by hand, or quantize a model without remote code."
-    )
-    raise ArchitectureError(msg)
+    refuse_acting_predicate(model)
 
 
 def _log_block(result: BlockResult) -> None:
@@ -1552,6 +1875,8 @@ def _plan_mixed(
         DEFAULT_SEED,
         build_calibration_set,
     )
+    from mround.pipeline.loader import require_positions  # noqa: PLC0415
+    from mround.pipeline.recurrences import differentiable_recurrences  # noqa: PLC0415
     from mround.pipeline.scoring import eligible_block_layers, score_widths  # noqa: PLC0415
     from mround.planner.allocator import allocate_bits  # noqa: PLC0415
     from mround.planner.sensitivity import (  # noqa: PLC0415
@@ -1595,6 +1920,7 @@ def _plan_mixed(
     gradient_source = gradient_source_for(requested_source, scored_weights)
     samples = SENSITIVITY_SAMPLES if scoring_samples is None else int(scoring_samples)
     sequence = SENSITIVITY_SEQ_LEN if scoring_seq_len is None else int(scoring_seq_len)
+    require_positions(bundle.config, sequence, what="scoring sequences")
     batch = (
         derived_batch(samples, sequence)
         if scoring_batch_size is None
@@ -1615,15 +1941,18 @@ def _plan_mixed(
         f"{'pass' if passes == 1 else 'passes'} at {sorted(widths)} bits",
         flush=True,
     )
-    scored = score_widths(
-        bundle.model,
-        scoring_set.batches,
-        widths,
-        base,
-        expected_blocks=expected_blocks,
-        gradient_source=gradient_source,
-        progress=_log_scoring,
-    )
+    # The scoring backward runs through every block, so a gated delta rule
+    # runs chunked for it as for the tuning (MEMORY.md D-077).
+    with differentiable_recurrences(bundle.model):
+        scored = score_widths(
+            bundle.model,
+            scoring_set.batches,
+            widths,
+            base,
+            expected_blocks=expected_blocks,
+            gradient_source=gradient_source,
+            progress=_log_scoring,
+        )
 
     dtype_bits = 16 if str(bundle.dtype).endswith(("float16", "bfloat16")) else 32
     options = score_layer_options(scored.scores, scored.shapes, base, dtype_bits=dtype_bits)
@@ -1816,11 +2145,13 @@ def _finish_checkpoint(
     Every linear layer and embedding outside the block stack: the embeddings
     and an untied output head (normalization weights are never quantized).
     Learned rounding has nothing to optimize for a lookup table, so these take
-    round-to-nearest at the model level, which is what D-019 is about and what
-    keeps a model with tied embeddings from storing its largest tensor at full
-    precision. Both stages are measured like the loop's, so that the run's
-    peak is the whole run's and every run checks what
-    ``mround/planner/memory.py`` predicts for them.
+    round-to-nearest at the model level when they are rounded, which they were
+    in every run until 2026-12-03 (D-019) and are now in a mixed run and one
+    given ``dense_remainder=False``; a uniform run keeps them at the model's
+    own precision by default, as the reference keeps a tied head (D-080).
+    Both stages are measured like the loop's, so that the run's peak is the
+    whole run's and every run checks what ``mround/planner/memory.py``
+    predicts for them.
 
     Returns:
         The tensors left dense, the skips with their reasons, the peak of each
@@ -1888,8 +2219,8 @@ def _round_to_nearest_layers(
     the point: "this model is 4-bit" is false in a way nobody can see if a large
     tensor quietly stayed dense.
 
-    With ``dense`` every eligible module is reported as left dense by request
-    and nothing is rounded. Rounding a module only to set the result aside, as
+    With ``dense`` every eligible module is reported as left dense and nothing
+    is rounded. Rounding a module only to set the result aside, as
     the remainder of a run with ``dense_remainder`` did until 2026-10-18, held
     15.9 GB at once for a 7B model's head and embedding and took that stage to
     25.02 GB (log0170).
@@ -1915,7 +2246,7 @@ def _round_to_nearest_layers(
             # Left at the model's own precision on purpose, and recorded as a
             # skip so the checkpoint's own configuration says what was done to
             # it rather than leaving a reader to infer it from the file size.
-            yield path, None, "dense by request, to match a reference's coverage"
+            yield path, None, "dense, as the tensors outside the blocks are kept"
             continue
         # float32 for the forward, whatever the model stores. DOCUMENTATION 5.1.
         widened = module.weight.astype(mx.float32)
@@ -1961,4 +2292,36 @@ def _write_checkpoint(
     # The tokenizer wrapper forwards this to the Hugging Face tokenizer beneath
     # it, which is what makes the checkpoint self-contained.
     bundle.tokenizer.save_pretrained(destination)  # type: ignore[attr-defined]
+    _copy_source_files(bundle, destination)
     return dense
+
+
+# What mlx-lm's own convert copies from the source beside the weights, the
+# configuration and the tokenizer: a repository's Python, which its auto_map
+# names for anything that loads it through transformers, and its generation
+# defaults (mlx_lm.utils.save).
+SOURCE_FILES = ("*.py", "generation_config.json")
+
+
+def _copy_source_files(bundle: ModelBundle, destination: Path) -> list[str]:
+    """Copy :data:`SOURCE_FILES` from where the model was read, as ``mlx-lm`` does.
+
+    Until 2026-11-29 a model whose configuration names its own Python was
+    refused, since the checkpoint would have gone without it; now it goes
+    with it (MEMORY.md D-072). A file the export wrote is never replaced.
+
+    Returns:
+        The names of the files copied, in order.
+    """
+    import shutil  # noqa: PLC0415
+
+    if bundle.path is None:
+        return []
+    copied = []
+    for pattern in SOURCE_FILES:
+        for source in sorted(bundle.path.glob(pattern)):
+            target = destination / source.name
+            if source.is_file() and not target.exists():
+                shutil.copyfile(source, target)
+                copied.append(source.name)
+    return copied

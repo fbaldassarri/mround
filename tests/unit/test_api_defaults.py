@@ -198,6 +198,33 @@ def test_the_mixed_precision_levers_default_to_the_measured_values() -> None:
     assert tuple(int(width) for width in parsed.options.split(",")) == (2, 3, 4)
 
 
+def test_a_uniform_run_keeps_the_remainder_dense_by_default() -> None:
+    # D-080: ``None`` resolves to kept in a uniform run and rounded in a mixed
+    # one, in quantize and in its prediction; the baseline keeps it as the run
+    # does; the command line asks for nothing unless told to round it.
+    assert _keyword_default(api.quantize, "dense_remainder") is None
+    assert _keyword_default(api.predict_memory, "dense_remainder") is None
+    assert _keyword_default(api.quantize_round_to_nearest, "dense_remainder") is True
+    parser = build_parser()
+    assert parser.parse_args(["quantize", "a-model", "-o", "out"]).round_remainder is False
+    rounded = parser.parse_args(["quantize", "a-model", "-o", "out", "--round-remainder"])
+    assert rounded.round_remainder is True
+
+
+def test_the_packing_is_left_to_the_tokenizer_by_default() -> None:
+    # D-082: ``None`` resolves to staggered where the tokenizer opens every
+    # text with its beginning of sequence token and to the reference's rule
+    # elsewhere, so neither the entry point nor the command line names one.
+    assert _keyword_default(api.quantize, "packing") is None
+    parser = build_parser()
+    assert parser.parse_args(["quantize", "a-model", "-o", "out"]).packing is None
+    for packing in ("filter", "concat", "staggered"):
+        argv = ["quantize", "a-model", "-o", "out", "--packing", packing]
+        assert parser.parse_args(argv).packing == packing
+    with pytest.raises(SystemExit):
+        parser.parse_args(["quantize", "a-model", "-o", "out", "--packing", "shuffled"])
+
+
 def test_the_cli_recipe_flags_defer_to_the_standard_recipe() -> None:
     # D-047: the command line is thin. Every recipe flag ships unset and is
     # resolved against ``TuningConfig`` at run time, so the recipe has one
