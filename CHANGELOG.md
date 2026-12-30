@@ -6,6 +6,168 @@ Notable changes to MRound, newest first. The format follows
 caveat that public interfaces may change between pre-release versions without a
 major bump. Each version is dated by its release tag.
 
+## 0.1.0a8
+
+The release that sets MRound against the reference at its strongest and at its
+newest: at the configuration its documentation recommends at 2 bits, and on the
+auto-round and the torch a reader installs today, three seeds each. Two tables
+move to checkpoints made on the current tree, thirty one comparisons have been
+through the task suite, and a suite no longer fills the Mac's memory with what
+MLX keeps. Nothing here changes how a model is quantized: tuned again on the
+current tree, a 2 bit run and a mixed 2.5 one wrote their checkpoints of October
+and September to the byte.
+
+### Added
+
+RESULTS.md and the README set MRound against the reference at the configuration
+its documentation recommends at 2 bits, its own SignRound v2 tuning
+(`enable_alg_ext`) together with its stronger recipe, 1,000 steps over 512
+samples, with MRound at the same recipe: on Qwen2.5-0.5B-Instruct, three seeds
+each, MRound is 7.21 percent ahead at mixed 2.5 bits, the two sides' ranges
+apart, and 3.07 percent ahead at 2 bits, the ranges overlapping, on every seed
+of both (ledger rows 352 to 363). The default recipe's margins against that
+tuning are 12.13 and 9.10. On the twelve task suite the two are level at both
+points, MRound 0.11 points behind and 0.11 ahead (rows 355 to 357 and 366 to
+371). RESULTS.md, "The reference at its stronger recipe", has the tables and
+what each of the two settings is worth alone.
+
+RESULTS.md and the README have the zero shot task suite on thirty more rows
+(ledger rows 322 to 351), every arm of every row scored: the 2 bit tables on
+Qwen2.5-1.5B-Instruct and Qwen2.5-3B-Instruct and the mixed 2.5 one on
+Qwen2.5-3B-Instruct, each against both of the reference's tunings, the 4 bit
+rows at 1.5 and 3 billion parameters, the 3 bit table's seeds 43 and 44,
+SmolLM2-135M-Instruct's three tables, and the reference's stronger recipe. On
+the mean of twelve tasks MRound is 2.57 and 2.86 points ahead of the default
+tuning at 2 bits at the two sizes, 1.76 at mixed 2.5 and 0.95 at 3 bits over
+three seeds, each on every seed with the ranges apart, and 0.67, 1.40 and 0.32
+ahead of the reference's own SignRound v2 tuning, the ranges overlapping. At 4
+bits the suite calls ties, as the perplexity does. On SmolLM2-135M-Instruct,
+whose perplexity margins are the largest of any model here, it calls ties at 4
+and mixed 2.5 bits and at 2 bits puts the reference 1.46 points ahead:
+unquantized, that model scores near chance on most of the suite. With the two
+points above and the three of auto-round 0.17.0 below, thirty
+one comparisons have now been through the
+suite, on four models up to three billion parameters; every model's original,
+scored again in each of the 81 zero shot rows, gives the same figures to the
+last digit, and so does every checkpoint scored in more than one row.
+
+RESULTS.md and the README say what auto-round 0.17.0, published on 2026-11-26,
+computes differently on the path these comparisons take: its block loss keeps
+the last position of each calibration sample, which 0.15.0 to 0.16.1 left out
+and MRound always kept, its SignRound v2 tuning compiles the block forward, and
+its scheme search gives the fused projections one width. It cannot write the
+reference checkpoints the tables face, which stay tables of 0.15.0, 0.16.0 and
+0.16.1. The 2 bit table's six reference arms on Qwen2.5-0.5B-Instruct were
+produced again under it, on three seeds under each of the reference's tunings.
+Its default tuning came out 13.58 percent worse on the means, worse on two seeds
+and better on the third, and its SignRound v2 tuning 5.05 percent better. MRound
+is ahead of both on every seed, by 38.82 percent on the means against the first,
+the ranges apart, and by 4.26 against the second, the ranges overlapping, where
+0.15.0's arms put it at 30.52 and 9.10 (rows 364, 365 and 376 to 379). On the
+task suite it is 1.72 and 0.33 points ahead, on every seed of both (rows 373,
+374 and 389 to 392). At mixed 2.5 bits seed 42's default arm went from 28.4685
+to 31.0726, 9.15 percent worse (rows 372 and 375).
+
+RESULTS.md and the README say what the reference's torch is worth at 2 bits.
+auto-round leaves torch to whoever installs it, and every table's arms whose
+torch is recorded ran on 2.13.0. The same six arms made again on 2.16.0 put
+MRound 20.78 percent ahead of the default tuning on the means and 14.91 ahead of
+the SignRound v2 one, on every seed of both with the ranges apart, where
+2.13.0's arms give 30.52 and 9.10 (rows 387 and 393 to 397). With 0.17.0's arms
+that is eighteen pairs of checkpoints in three environments, MRound ahead in
+every one and by 4.26 to 38.82 percent on the means of three seeds, so at that
+size and width the documents claim who is ahead and not by how much. The newer
+torch is no faster on that CPU.
+
+### Changed
+
+The mixed 2.5 table on Qwen2.5-0.5B-Instruct holds MRound's checkpoints of the
+current tree, in place of September's, against the same reference arms: 20.00
+percent ahead of the default tuning where it said 20.68, and 12.13 ahead of the
+reference's own SignRound v2 tuning where it said 12.88, on every seed of both
+with the ranges apart (rows 215, 216, 219, 220, 223 and 224). Its task suites
+were run again (rows 381 to 386): 0.91 and 0.32 points ahead on the mean, where
+September's checkpoints gave 0.69 and 0.10. The 2 bit row of
+SmolLM2-135M-Instruct was tuned again too, at the learning rate MRound has
+followed since 0.1.0a6: 34.64 percent ahead where it said 32.79 (row 380), with
+the task suite 1.46 points behind where the earlier checkpoint was 0.14 ahead
+(row 388). RESULTS.md keeps what each of them held before.
+
+RESULTS.md counts the reference's size with the zero point its packed formats
+store beside every group's scale, as wide as the codes and there under a
+symmetric scheme too. MRound's checkpoints are 0.9 to 5.4 percent larger than
+the reference's at group size 64 and 0.9 at 128, where the documents said 2.4 to
+6.2 and 1.2, and its checkpoint at group size 128 is 0.60 percent smaller than
+the reference's at 64 and not its equal. No perplexity and no reading changes.
+The count gives the tensors auto-round 0.15.0 itself writes, to the byte, when
+asked to pack Qwen2.5-0.5B-Instruct in bfloat16 at 2 and at 4 bits. A ledger row
+recorded from now on says how many of the reference's bytes are zero points
+(`storage.reference_zero_point_bytes`); the rows before it keep the count they
+were written with, and `benchmarks/model_weights.json` holds what turns one into
+the other.
+
+RESULTS.md says what moved MRound's mixed 2.5 checkpoints on
+Qwen2.5-0.5B-Instruct between September and November: one float32 value, 0.5
+plus one unit in the last place, which MRound's rounding on MLX took down to 0
+until 2026-09-17. With that one construction put back, the current tree writes
+the September checkpoint of row 43 to the byte.
+
+The walk that finds the arrays in a block's captured arguments, which the check
+before a batch is split reads, is MLX's own `tree_flatten`. Against auto-round
+0.17.0 the hand written walk it replaces was the only function ever to reach
+the 0.85 gate of `scripts/measure_overlap.py`, at 0.890: a nine line recursion
+over lists, tuples and dictionaries, the same idiom as a helper 0.17.0 added for
+its TEQ algorithm. The arrays found, and their order, are the same.
+
+### Fixed
+
+A zero shot suite limits the memory MLX keeps for reuse. MLX holds on to the
+buffers it frees until the process comes near the memory macOS recommends for
+the GPU, and a suite's batches keep changing width, so little of what it holds
+can serve again and the process could end up with most of the Mac. One suite of
+this project was killed from outside while it scored. `mround eval` and the
+evaluator behind it now have MLX keep about 4 GB, put the earlier limit back at
+the end, and give on the progress line the most it held after any batch. The
+first five suites under the limit held at most 5.0 to 10.6 GB, took about a
+fifth less time than those before it, and gave every figure an earlier suite had
+given of the same checkpoints.
+
+Continuous integration can pass again. In the releases 0.1.0a4 to 0.1.0a7 its
+type check stopped at the import of `huggingface_hub`, which that job does not
+install and mypy's settings did not list, and GitHub has since retired the macOS
+14 image it asked for. On 0.1.0a7 every unit test that ran there passed. They
+now run on macOS 26, the oldest system MRound supports, and on Linux, and two
+tests read the workflow: no macOS image in it is older than MRound's floor, and
+every package a type checked file imports is installed by the job or listed as
+untyped.
+
+`scripts/measure_overlap.py` measures each function on its own source. The
+tokenizer puts the dedents that close a block on the next statement's line, so a
+function's tokens opened with the dedents of the code above it, and editing one
+function could move another's score: rewriting the walk above moved the
+function after it, itself unchanged, from 0.788 to 0.798 against auto-round
+0.14.2. Leading dedents are now dropped. Against every corpus measured nothing
+reaches 0.80: 0.795 against auto-round 0.14.2, 0.750 against 0.15.0 and 0.15.1,
+0.736 against 0.16.0, 0.16.1 and 0.17.0, and 0.771 against transformers 5.15.0.
+
+### Tests
+
+The ledger's tests hold every zero shot row's original to the first of its
+model, each MRound checkpoint scored beside both of the reference's tunings in
+rows 330 to 367 to its other row, and the task tables RESULTS.md prints from
+three seeds, or from two rows side by side, to the ledger: each is printed again
+from the rows it cites and must appear in the document as it stands. So are the
+tables of the stronger recipe and of auto-round 0.17.0, and the
+two tables on three seeds are held to one configuration, to their margins and to
+whether their ranges are apart. Every line of every table in RESULTS.md that
+sets a reference beside MRound is read back too: its perplexities and its
+percentage must be those of the rows it cites, and a mean line the means of the
+lines above it.
+
+The walk's tests hold it to every array in a nested argument, in order, and to
+nothing else, an object holding arrays included; the similarity check's hold a
+function after a deeply nested one to the tokens it has after a flat one.
+
 ## 0.1.0a7
 
 The release that quantizes nineteen model families at its own defaults and

@@ -19,8 +19,8 @@ jobs:
     # Linting is platform independent, so it runs on the cheaper runner.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
       - name: Install ruff
@@ -36,8 +36,8 @@ jobs:
     name: Type check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
           cache: pip
@@ -58,21 +58,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macos-14 and later are Apple Silicon. Linux is included only to keep
-        # the framework-independent layers honest about not needing MLX; it is
-        # not a supported platform for MRound itself.
-        os: [macos-15, macos-14, ubuntu-latest]
+        # macOS 26 on Apple Silicon is the oldest system MRound supports.
+        # Linux is included only to keep the framework-independent layers
+        # honest about not needing MLX; it is not a supported platform for
+        # MRound itself.
+        os: [macos-26, ubuntu-latest]
         python-version: ["3.11", "3.12", "3.13"]
         exclude:
-          - os: macos-14
-            python-version: "3.12"
-          - os: macos-14
-            python-version: "3.13"
           - os: ubuntu-latest
             python-version: "3.12"
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
@@ -96,8 +93,8 @@ jobs:
       - name: Unit tests
         run: pytest tests/unit -v --cov=mround --cov-report=term-missing
       - name: Upload coverage
-        if: matrix.os == 'macos-15' && matrix.python-version == '3.11'
-        uses: actions/upload-artifact@v4
+        if: matrix.os == 'macos-26' && matrix.python-version == '3.11'
+        uses: actions/upload-artifact@v7
         with:
           name: coverage
           path: .coverage
@@ -107,8 +104,8 @@ jobs:
     name: Build distribution
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
       - name: Build
@@ -128,7 +125,7 @@ jobs:
             exit 1
           fi
           echo "sdist is clean"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist
           path: dist/
@@ -137,8 +134,8 @@ jobs:
     name: Docs and code agree
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
       - name: Every module in DOCUMENTATION.md section 4 exists

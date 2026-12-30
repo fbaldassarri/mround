@@ -179,3 +179,24 @@ def test_nesting_changes_the_score(tmp_path: Path) -> None:
     one = collect(_write(tmp_path, "a", flat), "a")
     two = collect(_write(tmp_path, "b", nested), "b")
     assert compare(one, two, min_tokens=1)[0].token_ratio < 1.0
+
+
+def test_a_function_is_measured_without_the_dedents_that_close_the_one_above(
+    tmp_path: Path,
+) -> None:
+    """Editing one function must not move another's score.
+
+    The tokenizer puts the dedents that close a block on the next statement's
+    line, so a slice by line used to open with the code above's closing
+    dedents: rewriting ``_arrays_in`` moved ``_hidden_state``, the function
+    below it, from 0.788 to 0.798 against auto-round 0.14.2 (MEMORY.md,
+    2026-12-11). The function after a deep one and after a flat one is now the
+    same function.
+    """
+    after = "def after(a, b):\n    total = a + b\n    return total\n"
+    deep = "def above(x):\n    for i in x:\n        if i:\n            yield i\n\n\n" + after
+    flat = "def above(x):\n    return list(x)\n\n\n" + after
+    one = {unit.name: unit for unit in collect(_write(tmp_path, "a", deep), "a")}
+    two = {unit.name: unit for unit in collect(_write(tmp_path, "b", flat), "b")}
+    assert one["after"].tokens == two["after"].tokens
+    assert one["after"].tokens[0] == "def"

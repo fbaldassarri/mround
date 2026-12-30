@@ -408,11 +408,11 @@ def block_recipe(
 
     Two readings of DOCUMENTATION.md section 5.4 under a mixed plan, and the
     difference between them is MEMORY.md D-043. ``per_layer`` off is what every
-    published mixed run but row 47 was produced with: the block loop resolves
-    both the learning rate constant and the outlier rule once from the run's
-    base ``bits``, so a 2 bit layer inside a 4 bit base run is tuned with no
-    outlier mask, where the uniform 2 bit arm of the same comparison has the
-    mask on. The rates part only at 1000 steps or more, where the constant
+    published mixed run but rows 47 and 187 to 192 was produced with: the block
+    loop resolves both the learning rate constant and the outlier rule once from
+    the run's base ``bits``, so a 2 bit layer inside a 4 bit base run is tuned
+    with no outlier mask, where the uniform 2 bit arm of the same comparison has
+    the mask on. The rates part only at 1000 steps or more, where the constant
     doubles below 4 bits; until MEMORY.md D-052 it doubled at every budget, so
     the published mixed runs tuned such a layer at ``1.0/iters`` where the
     uniform arm used ``2.0/iters``. ``per_layer`` on reads the section the way
@@ -476,9 +476,10 @@ class QuantizationRunner:
             per_layer_recipe: Under a mixed plan, resolve the learning rate and
                 the outlier rule from each layer's assigned width rather than
                 once from ``scheme.bits``. Off by default, which is what every
-                published mixed measurement but row 47 was produced with
-                (row 47 is the per layer arm, 0.75 percent worse). See
-                :func:`block_recipe` and MEMORY.md D-043.
+                published mixed measurement but rows 47 and 187 to 192 was
+                produced with (the last six, at 3 billion parameters, are 0.43
+                to 2.23 percent worse). See :func:`block_recipe` and MEMORY.md
+                D-043.
 
         Raises:
             CalibrationError: If ``holdout_batches`` is negative, which

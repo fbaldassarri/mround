@@ -547,8 +547,9 @@ def quantize(
             rate its own assigned width implies, and resolve the outlier rule
             from the narrowest width in each block, rather than resolving both
             once from ``bits``. Off by default, which is what every published
-            mixed measurement but row 47 was produced with; row 47 is the per
-            layer arm, 0.75 percent worse at seed 42, so off stays the rule.
+            mixed measurement but rows 47 and 187 to 192 was produced with; the
+            last six, Qwen2.5-3B-Instruct at an average of 2.5, came out 0.43 to
+            2.23 percent worse on each of three seeds, so off stays the rule.
             Ignored without ``average_bits``, since a uniform run has one width.
             MEMORY.md D-043.
         plan: A mixed run's allocation given rather than planned: the width of

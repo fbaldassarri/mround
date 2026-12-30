@@ -44,6 +44,7 @@ from typing import Any
 __all__ = [
     "ENVIRONMENTS_DIR",
     "LEDGER_PATH",
+    "MODEL_WEIGHTS_PATH",
     "SCHEMA_VERSION",
     "RunRecord",
     "append_record",
@@ -51,6 +52,7 @@ __all__ = [
     "capture_packages",
     "peak_resident_bytes",
     "read_ledger",
+    "reference_size",
     "write_environment_manifest",
 ]
 
@@ -62,6 +64,11 @@ LEDGER_PATH = Path("benchmarks/ledger.jsonl")
 # beside the ledger and committed with it: a measurement whose environment is
 # not recoverable is not reproducible, whatever else was written down.
 ENVIRONMENTS_DIR = Path("benchmarks/environments")
+
+# How many weights of each model a head to head quantizes and how many it leaves
+# dense, which turns a row's count of the reference's bytes into the one
+# :func:`reference_size` gives.
+MODEL_WEIGHTS_PATH = Path("benchmarks/model_weights.json")
 
 # A conda-meta filename is <name>-<version>-<build>.json, so a right split
 # on two dashes yields exactly this many fields when it is one of ours.
@@ -451,3 +458,43 @@ def read_ledger(path: str | Path = LEDGER_PATH) -> list[dict[str, Any]]:
             msg = f"{source} line {number} is not valid JSON: {exc}"
             raise ValueError(msg) from exc
     return entries
+
+
+def reference_size(row: dict[str, Any], weights: dict[str, dict[str, int]]) -> int:
+    """How many bytes the reference's packed checkpoint holds, by a head to head row.
+
+    Its packed formats store a zero point beside every group's scale, as wide as
+    the codes, under a symmetric scheme too. A row that counts them says how many
+    bytes they are in ``storage.reference_zero_point_bytes`` and is answered as
+    it stands. The rows before that field were counted without them (MEMORY.md
+    D-091) and stay as they were written, so theirs are added here: take the
+    scales and the tensors left dense, both 16 bit, off the old count and the
+    codes remain, and one zero point a group is the codes' bytes divided by the
+    group size, whatever width each layer has.
+
+    Args:
+        row: A head to head row of the ledger.
+        weights: The ``models`` table of :data:`MODEL_WEIGHTS_PATH`.
+
+    Raises:
+        ValueError: If the old count is not that of the row's scheme on this
+            model, as it is not in row 130, retracted because it packed the
+            reference's dense head.
+    """
+    storage = row["storage"]
+    packed = int(storage["reference_packed_bytes"])
+    if storage.get("reference_zero_point_bytes") is not None:
+        return packed
+    model = weights[row["model"]]
+    quantized, bits = model["block_weights"], row["scheme"]["bits"]
+    group_size = int(row["scheme"]["group_size"])
+    codes = packed - 2 * (quantized // group_size + model["other_weights"])
+    # A mixed row has no single width to hold its codes to.
+    whole = codes % group_size == 0 if bits is None else codes == quantized * bits // 8
+    if not whole:
+        msg = (
+            f"{row['model']} at group size {group_size}: {packed:,} bytes leave {codes:,} of"
+            " codes, which is not what this scheme writes"
+        )
+        raise ValueError(msg)
+    return packed + codes // group_size

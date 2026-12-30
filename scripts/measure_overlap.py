@@ -82,14 +82,18 @@ __all__ = ["Match", "Unit", "collect", "compare", "main"]
 # is and starts describing what is in it. MEMORY.md, 2026-09-20.
 MIN_TOKENS = 60
 
-# The default gate. At the calibrated floor nothing in MRound reaches 0.79
-# against any tree measured, related or not (0.788 against auto-round 0.14.2,
-# 0.749 against 0.15.0 and 0.15.1, 0.735 against 0.16.0 and 0.16.1, measured
-# again on 2026-11-04), while an actual transcription scores above 0.95 on a
-# view that cannot see renaming. Sitting the gate at 0.85 leaves six hundredths
-# of headroom for ordinary drift in either codebase and still fires long before
-# a copied function could hide. Anything reaching it wants a human reading the
-# pair side by side, not an automatic verdict.
+# The default gate. At the calibrated floor nothing in MRound reaches 0.80
+# against any tree measured, related or not (0.795 against auto-round 0.14.2,
+# 0.750 against 0.15.0 and 0.15.1, 0.731 against 0.16.0, 0.16.1 and 0.17.0, 0.771
+# against transformers 5.15.0, measured on 2026-12-11 with each function's
+# leading dedents dropped), while an actual transcription scores above 0.95 on
+# a view that cannot see renaming. Sitting the gate at 0.85 leaves five
+# hundredths of headroom for ordinary drift in either codebase and still fires
+# long before a copied function could hide. Anything reaching it wants a human
+# reading the pair side by side, not an automatic verdict, and the one pair that
+# ever has, against 0.17.0 on 2026-12-11, was a nine line walk over nested
+# containers that both sides had written for their own framework (MEMORY.md
+# D-087).
 THRESHOLD = 0.85
 
 # How many of the closest pairs to print. Enough to see the shape of the top of
@@ -111,6 +115,10 @@ COMMON = 0.02
 # has already ranked the plausible twins above the noise, and every extra
 # candidate is an edit distance nobody reads.
 CANDIDATES = 40
+
+# The two markers indentation becomes in the token view.
+_INDENT = "\x01"
+_DEDENT = "\x02"
 
 _SKIP = frozenset(
     {
@@ -190,9 +198,9 @@ def _normalized_tokens(source: str) -> list[tuple[int, str]]:
             if token.type in _SKIP:
                 continue
             if token.type == tokenize.INDENT:
-                out.append((token.start[0], "\x01"))
+                out.append((token.start[0], _INDENT))
             elif token.type == tokenize.DEDENT:
-                out.append((token.start[0], "\x02"))
+                out.append((token.start[0], _DEDENT))
             elif token.type == tokenize.NAME:
                 out.append(
                     (token.start[0], token.string if keyword.iskeyword(token.string) else "N")
@@ -210,6 +218,27 @@ def _normalized_tokens(source: str) -> list[tuple[int, str]]:
         # file written for a different Python version.
         return []
     return out
+
+
+def _own_tokens(sliced: Iterable[str]) -> tuple[str, ...]:
+    """A function's tokens without the dedents that close the code above it.
+
+    The tokenizer emits the dedents that close a block at the first token after
+    that block, which for an undecorated function is its own ``def`` line. So a
+    slice by line opens with as many dedents as the code above it was deep where
+    it ended: three after a function ending inside a loop inside a branch, one
+    after a function ending at its top level, none after a decorator. Those say
+    nothing about the function and everything about its neighbour, and left in
+    they made one function's score move when another was edited: rewriting
+    ``_arrays_in`` took ``_hidden_state``, the function below it and itself
+    unchanged, from 0.788 to 0.798 against auto-round 0.14.2 (MEMORY.md,
+    2026-12-11). Dropping them leaves each function measured on its own source.
+    """
+    tokens = list(sliced)
+    first = 0
+    while first < len(tokens) and tokens[first] == _DEDENT:
+        first += 1
+    return tuple(tokens[first:])
 
 
 def _preorder(node: ast.AST) -> Iterator[str]:
@@ -265,7 +294,7 @@ def collect(root: Path, origin: str, *, exclude: Sequence[str] = ()) -> list[Uni
             continue
         for name, node in _functions(tree):
             end = node.end_lineno or node.lineno
-            sliced = tuple(text for line, text in tokens if node.lineno <= line <= end)
+            sliced = _own_tokens(text for line, text in tokens if node.lineno <= line <= end)
             if not sliced:
                 continue
             units.append(

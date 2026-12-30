@@ -110,6 +110,13 @@ DEFAULT_TASKS: tuple[str, ...] = (
 # spare, and enough rows to keep the GPU busy on the short requests.
 DEFAULT_TOKEN_BUDGET = 4096
 
+# What MLX may keep of the memory it frees while a suite runs, in bytes. The
+# batches change shape all the time, and without a limit MLX ends up keeping
+# most of the Mac's memory (mround.pipeline.device.bounded_cache). A batch of
+# 4,096 tokens over Qwen2.5's 151,936 entries is 2.5 GB of float32 logits, so
+# this keeps about one batch, which is what batches of one shape reuse.
+CACHE_LIMIT = 4 * 10**9
+
 # Vocabulary entries per first level block of the log softmax normalizer; see
 # mlx_forward for why the reduction is taken in two levels.
 NORMALIZER_BLOCK = 512
@@ -508,15 +515,19 @@ class _Progress:
 
     Written here rather than taken from ``tqdm``, which ships no type
     information, so that the strict type check does not depend on which stub
-    packages a machine happens to have.
+    packages a machine happens to have. ``held`` answers how many bytes MLX
+    holds; the line gives the most it has answered after any batch, because a
+    process killed for its memory leaves no message of its own.
     """
 
-    def __init__(self, total: int, tokens: int) -> None:
+    def __init__(self, total: int, tokens: int, held: Callable[[], int] | None = None) -> None:
         import time  # noqa: PLC0415
 
         self._clock = time.monotonic
         self._total = total
         self._tokens = tokens
+        self._held = held
+        self._most = 0
         self._done = 0
         self._drawn = -1
         self._started = self._clock()
@@ -525,6 +536,8 @@ class _Progress:
     def advance(self, finished: int) -> None:
         """Count ``finished`` more inputs and redraw if a second has passed."""
         self._done += finished
+        if self._held is not None:
+            self._most = max(self._most, self._held())
         now = self._clock()
         if now - self._shown >= 1.0:
             self._shown = now
@@ -543,9 +556,10 @@ class _Progress:
 
         elapsed = now - self._started
         self._drawn = self._done
+        memory = f", at most {self._most / 1e9:.1f} GB held" if self._most else ""
         print(
             f"\rscoring {self._done}/{self._total} inputs "
-            f"({self._tokens} tokens in all), {elapsed:.0f} s",
+            f"({self._tokens} tokens in all), {elapsed:.0f} s{memory}",
             end="",
             file=sys.stderr,
             flush=True,
@@ -560,6 +574,7 @@ def template_lm(
     token_budget: int = DEFAULT_TOKEN_BUDGET,
     add_bos_token: bool | None = False,
     counters: dict[str, int] | None = None,
+    held: Callable[[], int] | None = None,
 ) -> Any:
     """An ``lm_eval`` language model that scores through :func:`score_plan`.
 
@@ -575,6 +590,8 @@ def template_lm(
         token_budget: See :func:`batches`.
         add_bos_token: The Hugging Face adapter's flag of the same name.
         counters: If given, ``requests`` and ``tokens`` are added to it.
+        held: If given, asked after each batch how many bytes the framework
+            holds, for the progress line.
 
     Returns:
         An instance of a ``TemplateLM`` subclass.
@@ -650,7 +667,9 @@ def template_lm(
         ) -> list[tuple[float, bool]]:
             pairs = [(context, continuation) for _, context, continuation in requests]
             plan = plan_requests(pairs, max_length=max_length)
-            report = None if disable_tqdm else _Progress(len(plan.inputs), plan.n_scored_tokens)
+            report = (
+                None if disable_tqdm else _Progress(len(plan.inputs), plan.n_scored_tokens, held)
+            )
             results = score_plan(
                 plan,
                 forward,
@@ -803,6 +822,8 @@ def evaluate_zeroshot(
     """
     from importlib import metadata  # noqa: PLC0415
 
+    from mround.pipeline.device import bounded_cache, held_memory  # noqa: PLC0415
+
     counters = {"requests": 0, "tokens": 0}
     language_model = template_lm(
         mlx_forward(model, pad_id=_pad_id(_unwrap(tokenizer))),
@@ -811,21 +832,23 @@ def evaluate_zeroshot(
         token_budget=token_budget,
         add_bos_token=add_bos_token,
         counters=counters,
+        held=held_memory,
     )
     from lm_eval.evaluator import simple_evaluate  # noqa: PLC0415
 
     # num_fewshot None leaves every task at its own default, which for these
     # twelve is zero, and is what the reference's evaluation command passes.
     try:
-        results = simple_evaluate(
-            model=language_model,
-            tasks=list(tasks),
-            num_fewshot=None,
-            limit=limit,
-            bootstrap_iters=bootstrap_iters,
-            log_samples=log_samples,
-            verbosity="INFO" if verbose else "WARNING",
-        )
+        with bounded_cache(CACHE_LIMIT):
+            results = simple_evaluate(
+                model=language_model,
+                tasks=list(tasks),
+                num_fewshot=None,
+                limit=limit,
+                bootstrap_iters=bootstrap_iters,
+                log_samples=log_samples,
+                verbosity="INFO" if verbose else "WARNING",
+            )
     except NotImplementedError as exc:
         # A task that asks for generation or rolling log likelihood, which
         # this evaluator declares unfinished (see the Status line).

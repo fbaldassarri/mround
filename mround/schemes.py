@@ -47,7 +47,7 @@ LOW_BIT_THRESHOLD: int = 4
 
 # The step budget from which a width below LOW_BIT_THRESHOLD starts at twice the
 # rate, as the reference's own rule does (its SignRound configuration, the same
-# rule from 0.14.2 to 0.16.1). Below it every width starts at ``1.0 / iters``.
+# rule from 0.14.2 to 0.17.0). Below it every width starts at ``1.0 / iters``.
 # MEMORY.md D-052.
 LONG_BUDGET_ITERS: int = 1000
 
@@ -220,7 +220,7 @@ class TuningConfig:
     ``n_samples`` to 512; it is not offered as a preset here because MEMORY.md
     D-028 measured five times the steps on a fixed corpus as harmful. Ledger
     row 48 measured that recipe here once, at mixed 2.5 on Qwen2.5-0.5B: 22.3231
-    against the standard recipe's 22.9964 at the same seed (row 39), for 4.26
+    against the standard recipe's 23.4063 at the same seed (row 216), for 4.47
     times the wall clock.
 
     Attributes:

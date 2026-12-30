@@ -25,13 +25,10 @@ against, and it is the fastest way to understand what the method does.
 
 **You cannot export GGUF or Core ML.** `quantize` refuses any format but MLX
 rather than approximating, and the two exporter modules are stubs that raise.
-Zero-shot task evaluation runs, and eleven comparisons have been through it so
-far (RESULTS.md: the 4 bit Qwen2.5-0.5B-Instruct table, its 2 bit and mixed 2.5
-bit tables against each of the reference's two tunings, the 2 bit pair again on
-MRound's current checkpoints, and 8 and 3 bits against round-to-nearest and
-against the reference), and on the unquantized Qwen2.5-0.5B-Instruct it lands
-within 0.24 points of every accuracy Intel publishes for that model on ten
-tasks.
+Zero shot task evaluation runs, and thirty one comparisons have been through
+it so far, on four models up to three billion parameters (RESULTS.md lists
+them), and on the unquantized Qwen2.5-0.5B-Instruct it lands within 0.24 points
+of every accuracy Intel publishes for that model on ten tasks.
 
 ---
 

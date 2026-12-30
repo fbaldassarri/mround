@@ -21,32 +21,40 @@ AutoRound is the reference implementation of the method MRound implements. It
 is a serious piece of work by the people who published the method, and beating
 it is the only comparison that means anything.
 
-One setting is matched in six tables only, and it is the reference's own
+One setting is matched in eight tables only, and it is the reference's own
 algorithm. AutoRound keeps its implementation of SignRound v2's tuning, a
 searched initial scale and, below 4 bits, the outlier suppressed loss, behind an
 option, `enable_alg_ext`, that is off by default, and its documentation says to
 turn it on to reproduce the SignRound v2 results. Six tables have been run both
-ways. At 2 bits on Qwen2.5 at 0.5, 1.5, 3 and 7 billion parameters, with MRound
-at its current learning rate (rows 151 to 174): MRound is 9.10, 6.38, 3.43 and
-2.05 percent ahead with the option on and 30.52, 17.21, 15.42 and 1.96 with it
-off, ahead on every seed of all eight (Uniform 2 bits, below, with what the
-pairs leave open). At mixed 2.5 on Qwen2.5-0.5B-Instruct, rows 108 to 110 beside
-rows 43, 45 and 46: 12.88 percent ahead with it on and 20.68 with it off (Mixed
-precision, below). At mixed 2.5 on Qwen2.5-3B-Instruct, MRound as it ships, its
-own allocation scored with a gradient at each width's own quantized point as the
-reference scores (rows 201 to 206): 2.02 percent ahead with it on and 6.71 with
-it off, on every seed. Before its default took those gradients at that size,
-MRound took them at the widest width and was 3.46 percent behind with the option
-on and 1.50 ahead with it off (rows 181 to 186), the one table where it missed
-the bar; tuned at the reference's own allocation it was 0.75 and 5.51 percent
-ahead (rows 195 to 200), so the gap was the gradient its allocator scored with.
-Every other reference arm in this document ran with it off. The mixed precision
+ways at the default recipe. At 2 bits on Qwen2.5 at 0.5, 1.5, 3 and 7 billion
+parameters, with MRound at its current learning rate (rows 151 to 174): MRound
+is 9.10, 6.38, 3.43 and 2.05 percent ahead with the option on and 30.52, 17.21,
+15.42 and 1.96 with it off, ahead on every seed of all eight (Uniform 2 bits,
+below, with what the pairs leave open). At mixed 2.5 on Qwen2.5-0.5B-Instruct,
+rows 215, 219 and 223 beside rows 216, 220 and 224: 12.13 percent ahead with it
+on and 20.00 with it off (Mixed precision, below). At mixed 2.5 on
+Qwen2.5-3B-Instruct, MRound as it ships, its own allocation scored with a
+gradient at each width's own quantized point as the reference scores (rows 201
+to 206): 2.02 percent ahead with it on and 6.71 with it off, on every seed.
+Before its default took those gradients at that size, MRound took them at the
+widest width and was 3.46 percent behind with the option on and 1.50 ahead with
+it off (rows 181 to 186), the one table where it missed the bar; tuned at the
+reference's own allocation it was 0.75 and 5.51 percent ahead (rows 195 to 200),
+so the gap was the gradient its allocator scored with. The other two tables hold
+the reference to the configuration its documentation recommends at 2 bits, the
+option together with five times the steps over four times the samples, with
+MRound at the same recipe: on Qwen2.5-0.5B-Instruct MRound is 7.21 percent ahead
+at mixed 2.5, the two sides' ranges apart, and 3.07 percent ahead at 2 bits, the
+ranges overlapping, on every seed of both (rows 358, 360 and 361, and 353, 362
+and 363; The reference at its stronger recipe, below). Every other reference arm
+in this document ran with the option off, the arms that test a release, a torch
+or a machine aside, which say so. The mixed precision
 arms use the reference's own allocator for that method, AutoScheme, with the
-option and without it. So outside those six tables every comparison below sets
+option and without it. So outside those eight tables every comparison below sets
 MRound against the reference's default tuning, how far the option would move the
-reference there has not been measured yet, and no table, those six included,
-sets MRound against the configuration the reference's documentation recommends
-at 2 bits (What these numbers do not show).
+reference there has not been measured yet, and the configuration its
+documentation recommends has been met on one model, the smallest of the Qwen2.5
+family.
 
 ## What is measured, and how
 
@@ -64,41 +72,62 @@ the rows on either side of that boundary prove it: they report the same model's
 original perplexity as the same seventeen significant figures, which two
 different token counts could not produce.
 
-**Zero shot task accuracy** has been measured on thirteen comparisons so far,
-all on Qwen2.5-0.5B-Instruct and all below: the 4 bit table with its group size
-pair, the mixed 2.5 tables against each of the reference's two tunings, the 2
-bit ones against each, on MRound's current checkpoints and on those of its
-earlier rate, the 8 and 3 bit rows against round-to-nearest and against the
-reference, and the 4 bit row against GPTQ and against AWQ. Against its default
-tuning the suite shows the perplexity lead
-clearly at 2 bits, equivocally at mixed 2.5, and not at 4 bits, where the
-perplexity itself calls a tie; against its own SignRound v2 tuning it puts
-MRound 0.13 points ahead at 2 bits on the current checkpoints, behind on two
-seeds of three, where those of the earlier rate were 0.49 ahead on every seed,
-and 0.10 ahead at mixed 2.5; against the reference's default tuning at 8 and 3
-bits it calls 8 bits a tie and puts MRound 0.72 points ahead at 3 bits, and
-against round-to-nearest 5.50 points ahead there; at 4 bits it puts MRound 0.56
-points ahead of GPTQ and 1.26 ahead of AWQ. The suite is the reference
-implementation's own default less wikitext: twelve tasks through `lm_eval`
-0.4.12's task definitions, full sets, zero shot, with `acc` the headline on
-every task. One evaluator, MRound's, scores the original and both checkpoints in
-one process, each after reproducing its row's perplexity to a millionth. It was
-checked against `lm_eval`'s own evaluator on the same documents before any
-number was recorded (`scripts/check_zeroshot.py`, whose output is not a ledger
-row): run on the Mac's CPU against `lm_eval` in float64, every request agreed to
-2.2e-4 nats and every right or wrong call was identical (twenty documents a task
-on SmolLM2-135M-Instruct, five on Qwen2.5-0.5B-Instruct). The recorded scores
-ran on the Apple GPU, as every perplexity here does, where MLX's float32 matrix
-product takes its inputs at about float16's precision. The same check run there
-moved each request by about a hundredth of a nat and changed two of its 1,800
-calls, both between answers within two thousandths of a nat of each other; at
-that rate the noise moves a task's accuracy by much less than the task's
-standard error, and it is stated here rather than removed. It is not a draw
-between runs: the original model, scored again in each of the 28 zero shot
-rows, gave the same figures to the last digit every time.
+**Zero shot task accuracy** has been measured on thirty one comparisons so
+far, on four models up to three billion parameters, all below: on
+Qwen2.5-0.5B-Instruct the 4 bit table with its group size pair, the mixed 2.5
+tables against each of the reference's two tunings, the 2 bit ones against each,
+on MRound's current checkpoints and on those of its earlier rate, both points
+again at the reference's stronger recipe against each of its tunings, the 8 and
+3 bit rows against round-to-nearest and
+against the reference, the 3 bit one on three seeds a side, the 4 bit row
+against GPTQ and against AWQ, and three points against the reference under
+auto-round 0.17.0, the 2 bit one on three seeds under each of its tunings and
+seed 42 at mixed 2.5; on Qwen2.5-1.5B-Instruct and Qwen2.5-3B-Instruct
+the 2 bit tables against each of the reference's two tunings and the 4 bit rows,
+and on the larger the mixed 2.5 table against each; and SmolLM2-135M-Instruct's
+4 and 2 bit rows and its mixed 2.5 table. Against the reference's default tuning
+the suite shows the perplexity lead clearly at 2 bits at every size from 0.5 to
+3 billion parameters, by 1.70 to 2.86 points of mean accuracy, at 3 bits on
+Qwen2.5-0.5B-Instruct, by 0.95, and at mixed 2.5 on Qwen2.5-3B-Instruct, by
+1.76, each on every seed with the ranges apart; equivocally at mixed 2.5 on
+Qwen2.5-0.5B-Instruct; and not at 4 bits on Qwen2.5 at any size, where the
+perplexity itself calls ties, nor at 8 bits, where neither side loses anything
+to take back. Against its own SignRound v2 tuning at the default recipe MRound
+is ahead on the mean in all five tables measured both ways, by 0.13 to 1.40
+points, on every seed in three of them, and the ranges overlap in all five.
+Against that tuning at the stronger recipe, the reference's best configuration,
+the suite calls two ties, MRound 0.11 points behind at mixed 2.5 and 0.11 ahead
+at 2 bits, where the perplexity puts it ahead on every seed. On
+SmolLM2-135M-Instruct, whose perplexity margins against the release these tables
+face are the largest of any model's at each of its three widths, the suite shows
+none of them: it calls ties at 4 bits and at mixed 2.5 and puts the reference
+1.46 points ahead at 2 bits. Unquantized,
+that model scores near chance on most of the twelve tasks. Against round-to-nearest
+the suite puts MRound 5.50 points ahead at 3 bits and level at 8, and at 4 bits
+it puts MRound 0.56 points ahead of GPTQ and 1.26 ahead of AWQ. The suite is the
+reference implementation's own default less wikitext: twelve tasks through
+`lm_eval` 0.4.12's task definitions, full sets, zero shot, with `acc` the
+headline on every task. One evaluator, MRound's, scores the original and both
+checkpoints in one process, each after reproducing its row's perplexity to a
+millionth. It was checked against `lm_eval`'s own evaluator on the same
+documents before any number was recorded (`scripts/check_zeroshot.py`, whose
+output is not a ledger row): run on the Mac's CPU against `lm_eval` in float64,
+every request agreed to 2.2e-4 nats and every right or wrong call was identical
+(twenty documents a task on SmolLM2-135M-Instruct, five on
+Qwen2.5-0.5B-Instruct). The recorded scores ran on the Apple GPU, as every
+perplexity here does, where MLX's float32 matrix product takes its inputs at
+about float16's precision. The same check run there moved each request by about
+a hundredth of a nat and changed two of its 1,800 calls, both between answers
+within two thousandths of a nat of each other; at that rate the noise moves a
+task's accuracy by much less than the task's standard error, and it is stated
+here rather than removed. It is not a draw between runs: each model's original,
+scored again in every zero shot row of that model, 81 rows on four models, gave
+the same figures to the last digit every time, and every checkpoint the suite
+scored in more than one row repeated its figures as well.
 
 **Against published accuracies.** The evaluator's figures for the unquantized
-Qwen2.5-0.5B-Instruct, the original arm of every zero shot row here, can be set
+Qwen2.5-0.5B-Instruct, the original arm of every zero shot row of that model
+here, can be set
 against those the reference's authors publish for the same model in BF16,
 through the reference's own evaluation command (`auto-round --eval`, batch size
 16), on the model card of `Intel/Qwen2.5-0.5B-Instruct-int4-inc` (revision
@@ -142,17 +171,27 @@ Mac's CPU, the 4 bit comparison this document quoted until 2026-09-28). A
 comparison that does not say which it did is not a comparison.
 
 **Size is reported with quality, always.** A quantizer can buy perplexity with
-bytes. MRound's checkpoints run 2.4 to 6.2 percent larger than the reference's
-at the same nominal width and group size 64, and 1.2 percent larger at group
-size 128, because the format it writes stores a bias beside every group's
-scale, and that difference is stated in every table
-below rather than left out. The bias costs a fixed share of the weights a
-side quantizes and nothing of the tensors both keep dense, so the difference
-grows with the share of the model its block stack holds: at 2 bits it is 3.02
-percent on Qwen2.5-0.5B-Instruct and 6.19 on Qwen2.5-3B-Instruct, and in both
-the tensors MRound stores exceed the reference's packed bytes by exactly the
-biases. Where the two are compared at the same bytes
-instead, it says so.
+bytes. MRound's checkpoints run 0.9 to 5.4 percent larger than the reference's
+at the same nominal width and group size 64, and 0.9 percent larger at group
+size 128, because the format it writes, MLX's, stores a 16 bit bias beside every
+group's scale where the reference's packed formats store a zero point as wide as
+the codes; that difference is stated in every table below rather than left out.
+It costs 16 bits less the width for every group a side quantizes and nothing of
+the tensors both keep dense, so it shrinks as the codes widen (2.63 percent at 2
+bits on Qwen2.5-0.5B-Instruct and 0.87 at 8) and grows with the share of the
+model its block stack holds (5.37 at 2 bits on Qwen2.5-3B-Instruct). The
+reference's size is counted from that layout, since every arm here was asked for
+its dequantized export: its codes, scales and zero points as it packs them, and
+every tensor it leaves dense at the model's 16 bits. Asked to pack
+Qwen2.5-0.5B-Instruct itself in bfloat16, auto-round 0.15.0 wrote exactly the
+bytes this counts, 374,448,896 of tensors at 2 bits and 465,303,296 at 4; held
+to float32, as its CPU arms here were, it leaves the dense tensors in float32
+too, 737,660,416 bytes in all at 4 bits, which the count does not hold against
+it. Until 2026-12-26 the count left the zero points out, which took 0.30 to 1.02
+percent off the reference's size and put MRound's excess at 1.8 to 6.2 percent
+at group size 64; the ledger's rows up to 375 hold it that way, and a later row
+says how many of its bytes are zero points. Where the two are compared at nearly
+the same bytes instead, it says so.
 
 **Cost is the weakest number here and is not reported as a ratio.** MRound
 runs on the Apple GPU through MLX; the reference defaults to the CPU on Apple
@@ -164,7 +203,15 @@ except the Qwen2.5-1.5B-Instruct and Qwen2.5-3B-Instruct tables (rows 92 to
 GPU, as described below. Every row
 records which under `cost.reference_host`, and rows 55 to 79 restate each
 reference arm's machine, release, torch build and device in a
-`reference_environment` block, one provenance row per head to head row. A
+`reference_environment` block, one provenance row per head to head row. Every
+arm of the tables whose torch is recorded ran on torch 2.13.0, a choice
+auto-round leaves to whoever installs it, so these are the times of that
+release. The newest on 2026-12-26, 2.16.0, is no faster on that CPU: the 2 bit
+table's three default arms on Qwen2.5-0.5B-Instruct, made again on it, took
+17,420.8 to 17,527.4 s of block loop (rows 387, 393 and 394), where five
+productions of seed 42's on 2.13.0 took 17,218.4 to 17,678.1, and its three
+SignRound v2 arms 19,531.5 to 19,648.7 s (rows 395 to 397) against 20,098.4 to
+20,435.9, 2.7 to 4.4 percent less. A
 wall clock ratio between a GPU and a CPU compares two devices as much as two
 implementations, and one between two machines compares those as well, so no
 table below carries one. Since 2026-09-24 the reference has also been run on
@@ -186,9 +233,8 @@ faster by 6.7 percent and its perplexity better by half a percent, not the
 factor of 1.54 the float32 pair shows; that pair is the matched precision
 comparison and this one is the reference at its own default precision on that
 GPU under 0.14.2. Both are stated. Rerun on the tree of 2026-09-25 (row 86,
-the same
-seed and recipe), MRound's block loop took 3,464.6 s at 15.0260 against that
-arm's 3,730.1 s at 15.1561, 7.7 percent faster and 0.86 percent better, and
+the same seed and recipe), MRound's block loop took 3,464.6 s at 15.0260 against
+that arm's 3,730.1 s at 15.1561, 7.7 percent faster and 0.86 percent better, and
 that row is the first with memory on both sides: MRound's MLX allocator peaked
 at 13.58 GB and the reference's own monitor reported 12.66 GB reserved on the
 device in the run's log (it prints 11.79, its gigabytes being binary; the row
@@ -261,7 +307,11 @@ that arm), 3.03 percent at mixed 2.5 and 3.59 percent the other way at the
 reference's own precision there (rows 84 and 87 against row 45), 0.22 and 0.11
 percent the other way on SmolLM2-135M-Instruct (row 82 against the CPU arms of
 rows 9 and 54), and 8.56 and 12.13 percent the other way at 2 bits (rows 90 and
-91 against 33 and 89). At Qwen2.5-1.5B-Instruct the change of release, device
+91 against 33 and 89). So does another release of torch on one CPU: 2.16.0 in
+place of 2.13.0 moved the 2 bit table's six arms by 1.41 to 20.63 percent, four
+of them one way and two the other (rows 387 and 393 to 397), and each pair of
+checkpoints sits as far apart as two seeds' do, 0.30 to 0.34 by the measure
+below. At Qwen2.5-1.5B-Instruct the change of release, device
 and precision together moved seed 42 by 1.10 percent (row 36 against row 92).
 Comparing the checkpoints themselves code by code
 (`scripts/compare_checkpoints.py`) shows why: two reference arms that differ
@@ -279,16 +329,15 @@ repeats itself too: seed 44's 2 bit arm, produced again there after the
 reinstall, on another release of the GPU's compute runtime and in its
 environment rebuilt, is row 91's checkpoint to the bit, with row 91's
 perplexity and the same device memory to the byte (row 123). MRound does the
-same: one configuration
-produced twice on the Apple GPU, three days apart and on two labelled trees
-(rows 86 and 95), wrote the same checkpoint file to the byte. The block losses
-the reference prints do not see the device change: the accelerator arms' losses
-agree with the CPU arms' to a fifth of a percent on average, to six decimals
-where the release prints six, with the same best step on nearly every block.
-Two consequences for reading this document. The weight level disagreement
-between MRound and the reference (the mean relative root mean square
-difference over layers, relative to MRound's own weights: 0.46 to 0.48 at 2
-bits against the reference's default checkpoints, which at 0.5 billion is 0.45
+same: one configuration produced twice on the Apple GPU, three days apart and on
+two labelled trees (rows 86 and 95), wrote the same checkpoint file to the byte.
+The block losses the reference prints do not see the device change: the
+accelerator arms' losses agree with the CPU arms' to a fifth of a percent on
+average, to six decimals where the release prints six, with the same best step
+on nearly every block. Two consequences for reading this document. The weight
+level disagreement between MRound and the reference (the mean relative root mean
+square difference over layers, relative to MRound's own weights: 0.46 to 0.48 at
+2 bits against the reference's default checkpoints, which at 0.5 billion is 0.45
 relative to theirs, and 0.37 against its SignRound v2 checkpoints on either
 denominator at 0.5 billion and 0.35 at 3 billion; 0.33 at mixed 2.5, and 0.27
 to 0.28 there against its SignRound v2 checkpoints on either denominator; 0.10
@@ -318,20 +367,18 @@ against 0.30), and the two have not been put on one denominator there. At 3
 billion MRound's checkpoints sit 0.46 to 0.47 from the reference's default arms
 and 0.35 from its arms with the option on, on MRound's denominator, and no two
 of the reference's arms there have been compared. The
-reference's own
-SignRound v2 tuning is a change of another kind (the reference checkpoints
-behind rows 105 to 107 beside those behind rows 88, 33 and 89, compared with
-`scripts/compare_checkpoints.py`): at one seed its two checkpoints sit 0.40 to
-0.41 apart relative to the default checkpoint (0.43 relative to the other, the
-denominator used below), share a lattice in three groups in a thousand where
-two draws
-share 1.6 to 5 percent (4 to 5 between two default arms, 1.6 to 1.7 between two
-arms with the option on), and differ in their scales by a median of 14 to 15
-percent of the default checkpoint's scale (17 of the other's) where two draws
-differ by 3 to 4. Those two checkpoints were also produced under different
-operating system releases of one machine, and that changed nothing: produced
-again on one system, each is the same checkpoint to the bit (rows 117 and 118),
-so the two differ in the option alone.
+reference's own SignRound v2 tuning is a change of another kind (the reference
+checkpoints behind rows 105 to 107 beside those behind rows 88, 33 and 89,
+compared with `scripts/compare_checkpoints.py`): at one seed its two checkpoints
+sit 0.40 to 0.41 apart relative to the default checkpoint (0.43 relative to the
+other, the denominator used below), share a lattice in three groups in a
+thousand where two draws share 1.6 to 5 percent (4 to 5 between two default
+arms, 1.6 to 1.7 between two arms with the option on), and differ in their
+scales by a median of 14 to 15 percent of the default checkpoint's scale (17 of
+the other's) where two draws differ by 3 to 4. Those two checkpoints were also
+produced under different operating system releases of one machine, and that
+changed nothing: produced again on one system, each is the same checkpoint to
+the bit (rows 117 and 118), so the two differ in the option alone.
 Measured from the checkpoint with the option on and relative to it, MRound's
 checkpoint sits 0.37 away and the reference's own default checkpoint 0.43,
 MRound the nearer in 164 or 165 of the 168 layers, with scales a median of 5.4
@@ -359,46 +406,46 @@ the two allocators gave different widths; on the 91 to 94 of the 168 layers
 they gave one width MRound is the nearer in 88 to 90, at 0.26 against 0.33,
 with scales a median of 3.7 to 3.8 percent from that arm's where the default
 arm's are 10.2 to 10.5. And a single reference
-number
-carries a
-spread whatever produced it: 2.5 percent between seeds on one setup at mixed
-2.5, and seven percent across the reference's own devices, precisions and
-releases at one seed (27.36 to 29.24 over rows 41, 45, 84 and 87); at 4 bits on
-Qwen2.5-0.5B-Instruct, 1.17 percent across four such arms at one seed
-(15.0777 to 15.2537 over rows 30, 85, 95 and 83); at 2 bits, 24 percent
-between seeds on one setup (rows 88, 33 and 89) and 25 percent for one change
-of release at one seed (rows 37 and 89) on Qwen2.5-0.5B-Instruct, and 10
+number carries a spread whatever produced it: 2.5 percent between seeds on one
+setup at mixed 2.5, and seven percent across the reference's own devices,
+precisions and releases at one seed (27.36 to 29.24 over rows 41, 45, 84 and
+87); at 4 bits on Qwen2.5-0.5B-Instruct, 1.17 percent across four such arms at
+one seed (15.0777 to 15.2537 over rows 30, 85, 95 and 83); at 2 bits, 24 percent
+between seeds on one setup (rows 88, 33 and 89), 25 percent for one change of
+release at one seed (rows 37 and 89) and up to 21 for a change of torch alone
+(rows 161 and 396) on Qwen2.5-0.5B-Instruct, and 10
 percent between seeds on Qwen2.5-1.5B-Instruct (rows 92 to 94) and 2 percent
 on Qwen2.5-3B-Instruct under either tuning (rows 124 to 129), which is why the
-tables below give
-three seeds on one named setup where the claim depends on it.
+tables below give three seeds on one named setup where the claim depends on it.
 
 ## Uniform 4 bits
 
 | model | original | reference | MRound | MRound against it | size | ledger |
 |---|---|---|---|---|---|---|
-| Qwen2.5-0.5B-Instruct | 14.3248 | 15.2197 | 15.0260 | -1.27 percent | +2.43 percent | row 95 |
-| SmolLM2-135M-Instruct | 17.5077 | 22.1758 | 18.9400 | **-14.59 percent** | +3.00 percent | row 54 |
-| Qwen2.5-1.5B-Instruct, three seeds | 9.6651 | 10.1388 | 10.0810 | -0.57 percent | +3.53 percent | rows 245, 250 and 251 |
-| Qwen2.5-3B-Instruct | 8.5719 | 8.8470 | 8.8948 | +0.54 percent | +4.14 percent | row 246 |
-| Qwen2.5-7B-Instruct | 7.3308 | 7.5636 | 7.5829 | +0.25 percent | +3.61 percent | row 247 |
+| Qwen2.5-0.5B-Instruct | 14.3248 | 15.2197 | 15.0260 | -1.27 percent | +1.82 percent | row 95 |
+| SmolLM2-135M-Instruct | 17.5077 | 22.1758 | 18.9400 | **-14.59 percent** | +2.25 percent | row 54 |
+| Qwen2.5-1.5B-Instruct, three seeds | 9.6651 | 10.1388 | 10.0810 | -0.57 percent | +2.62 percent | rows 245, 250 and 251 |
+| Qwen2.5-3B-Instruct | 8.5719 | 8.8470 | 8.8948 | +0.54 percent | +3.07 percent | row 246 |
+| Qwen2.5-7B-Instruct | 7.3308 | 7.5636 | 7.5829 | +0.25 percent | +2.69 percent | row 247 |
 
 At 4 bits on Qwen2.5-0.5B-Instruct the margin is the size of the reference's own
 spread, and its sign depends on what is held equal. MRound is 1.27 percent ahead
-at the same group size and 0.50 percent behind at the same bytes (the group size
+at the same group size and 0.50 percent behind at nearly the same bytes, its
+group size 128 against the reference's 64 (the group size
 table below), while the reference's own four productions of this configuration
 at this seed, on two CPUs and one GPU under two releases, span 1.17 percent
 (15.0777 to 15.2537, rows 30, 85, 95 and 83). At the same group size MRound's
-checkpoint is ahead of all four of them, by 0.34 to 1.49 percent; at the same
-bytes all four are ahead of MRound's, by 0.28 to 1.45 percent. This row is a
-tie, not a win. It faces auto-round 0.15.0 on the Linux machine's CPU and
+checkpoint is ahead of all four of them, by 0.34 to 1.49 percent; at nearly the
+same bytes all four are ahead of MRound's, by 0.28 to 1.45 percent. This row is
+a tie, not a win. It faces auto-round 0.15.0 on the Linux machine's CPU and
 MRound's current tree, as the 2 bit tables do; until 2026-09-28 it was row 30,
 15.0777 against 15.0807, the reference under 0.14.2 on the Mac's CPU against an
 older MRound tree, which stays in the ledger as the comparison. On 2026-11-12
 MRound's current tree wrote row 95's checkpoint again to the byte, and the same
 comparison gave the same three figures (row 233), so the row stands for the tree
 as it is. On the smaller model, where 4 bits is a harder ask relative to the
-model's capacity, MRound is ahead by 14.59 percent.
+model's capacity, MRound is ahead by 14.59 percent, which the task suite does
+not show (Zero shot tasks on SmolLM2-135M-Instruct, under Mixed precision).
 
 **From 1.5 to 7 billion parameters.** The reference's arms at these sizes ran
 its default tuning under auto-round 0.15.0 on the Linux machine's integrated
@@ -466,21 +513,22 @@ Qwen2.5-0.5B-Instruct at 4 bits, seed 42, one release and one tree:
 
 | group size | reference | MRound | MRound against it | size | ledger |
 |---|---|---|---|---|---|
-| 64 | 15.2197 | 15.0260 | -1.27 percent | +2.43 percent | row 95 |
-| 128 | 15.5079 | 15.2961 | -1.37 percent | +1.24 percent | row 96 |
+| 64 | 15.2197 | 15.0260 | -1.27 percent | +1.82 percent | row 95 |
+| 128 | 15.5079 | 15.2961 | -1.37 percent | +0.93 percent | row 96 |
 
-Both lose about the same to the coarser grouping, the reference 1.89 percent
-and MRound 1.80, so the margin does not depend on the finer group. The size
-column is the other half of the reading. MRound's checkpoint at group size 128
-holds exactly as many tensor bytes as the reference's at 64, 462,507,776,
-because the format MRound writes, MLX's, stores a bias beside each scale where
-the reference stores the scale alone; the file on disk is 0.015 percent larger
-for its header. At that one size the reference is ahead, 15.2197 against
-15.2961, by 0.50 percent. Under a symmetric scheme that bias is always minus
-eight times the scale at 4 bits and carries no information, so row 95's
-checkpoint with its biases dropped would hold the reference's byte count
-exactly and be 1.27 percent ahead of it; no runtime MRound writes for loads a
-checkpoint that way, so the 0.50 percent is what that format costs today.
+Both lose about the same to the coarser grouping, the reference 1.89 percent and
+MRound 1.80, so the margin does not depend on the finer group. The size column
+is the other half of the reading. MRound's checkpoint at group size 128 holds
+462,507,776 bytes of tensors, 0.60 percent fewer than the reference's
+465,303,296 at 64, because the format MRound writes, MLX's, stores a 16 bit bias
+beside each scale where the reference stores a 4 bit zero point. There, as near
+as the two come in size, the reference is ahead, 15.2197 against 15.2961, by
+0.50 percent. Under a symmetric scheme neither of the two says anything: the
+bias is always minus eight times the scale at 4 bits, and the zero point always
+8. Row 95's checkpoint with its biases dropped would hold those same 462,507,776
+bytes and be 1.27 percent ahead of the reference; no runtime MRound writes for
+loads a checkpoint that way, so the 0.50 percent is what that format costs
+today.
 
 **Zero shot tasks.** The same three checkpoints as row 95, through the twelve
 task suite (row 97, scored on the Apple GPU as described above), accuracy in
@@ -522,16 +570,77 @@ The group size pair went through the suite as well (row 104, the three
 checkpoints of row 96). At group size 128 the reference's mean is 47.30 and
 MRound's 46.98, 0.32 points apart, MRound ahead on five tasks and behind on
 seven, and `acc_norm` agrees (49.65 for the reference against 48.82). Both lose
-to the coarser grouping, the reference 0.28 points and MRound 0.44. At the same
-bytes, MRound's checkpoint at 128 against the reference's at 64, the reference
-is 0.60 points ahead, 47.58 against 46.98, where the perplexity put it 0.50
-percent ahead. So at 4 bits the suite leans the reference's way by a third of a
-point or less at either group size, while the perplexity leans MRound's way by
-1.27 and 1.37 percent: the same tie, read from the other side. LAMBADA's own
+to the coarser grouping, the reference 0.28 points and MRound 0.44. At nearly
+the same bytes, MRound's checkpoint at 128 against the reference's at 64, the
+reference is 0.60 points ahead, 47.58 against 46.98, where the perplexity put it
+0.50 percent ahead. So at 4 bits the suite leans the reference's way by a third
+of a point or less at either group size, while the perplexity leans MRound's way
+by 1.27 and 1.37 percent: the same tie, read from the other side. LAMBADA's own
 perplexity still favors MRound at 128, 13.42 against 15.07. One task moved a
 long way between the two group sizes: MRound's difference on ARC Easy went
 from +1.18 points at 64 to -2.99 at 128, so a swing of several points on one
 task between two checkpoints is not confined to low widths.
+
+**Zero shot tasks from 1.5 to 3 billion parameters.** The three pairs of
+checkpoints of the Qwen2.5-1.5B-Instruct row (rows 336 to 338, of rows 245, 250
+and 251), in the form of the 2 bit tables below, the reference and MRound as the
+mean of the three seeds and the last column the range of the difference across
+them:
+
+| task | original | reference | MRound | MRound against it | per seed |
+|---|---|---|---|---|---|
+| mean of the twelve | 57.82 | 57.24 | 57.40 | +0.16 points | -0.08 to +0.40 |
+| TruthfulQA MC1 | 31.09 | 29.70 | 30.80 | +1.10 | +0.12 to +2.08 |
+| TruthfulQA MC2 | 46.60 | 45.08 | 45.95 | +0.88 | -0.95 to +2.24 |
+| LAMBADA | 61.03 | 60.06 | 60.93 | +0.87 | +0.19 to +1.46 |
+| RTE | 75.09 | 76.29 | 76.90 | +0.60 | -0.36 to +2.17 |
+| HellaSwag | 50.79 | 49.72 | 50.02 | +0.30 | +0.13 to +0.59 |
+| PIQA | 76.28 | 74.92 | 75.21 | +0.29 | +0.11 to +0.54 |
+| MMLU | 60.11 | 58.68 | 58.94 | +0.26 | -0.28 to +0.89 |
+| BoolQ | 78.01 | 77.41 | 77.51 | +0.10 | -0.21 to +0.64 |
+| Winogrande | 62.90 | 62.83 | 62.69 | -0.13 | -0.63 to +0.63 |
+| OpenBookQA | 31.80 | 32.00 | 31.53 | -0.47 | -1.60 to +0.60 |
+| ARC Easy | 76.85 | 76.45 | 75.65 | -0.80 | -1.52 to -0.38 |
+| ARC Challenge | 43.34 | 43.71 | 42.61 | -1.11 | -2.39 to +0.51 |
+
+The suite reads as the perplexity does: a tie. MRound is 0.16 points ahead on
+the mean, ahead on seeds 42 and 44 by 0.40 and 0.15 points and behind on seed 43
+by 0.08 (57.54, 57.16 and 57.49 against 57.14, 57.24 and 57.34), the ranges
+overlapping, and it leads on eight, five and eight of the twelve tasks, with one
+even on seed 43; on every seed each side stays within 0.7 points of the
+original's 57.82. MRound leads at every seed on LAMBADA, HellaSwag, PIQA and
+TruthfulQA MC1, and the reference on ARC Easy. `acc_norm` over its five tasks
+favors the reference on seeds 42 and 43 and MRound on seed 44 (60.40, 59.89 and
+61.03 against 60.77, 61.25 and 60.39), and LAMBADA's own perplexity favors
+MRound at every seed (6.03 to 6.09 against 6.20 to 6.42, the original 5.90).
+
+The Qwen2.5-3B-Instruct row (row 345, of row 246), one seed a side:
+
+| task | original | reference | MRound | MRound against it |
+|---|---|---|---|---|
+| mean of the twelve | 62.77 | 62.65 | 62.54 | -0.11 points |
+| TruthfulQA MC2 | 58.68 | 57.12 | 59.59 | +2.47 |
+| TruthfulQA MC1 | 41.86 | 40.02 | 42.35 | +2.33 |
+| LAMBADA | 66.23 | 65.50 | 65.83 | +0.33 |
+| HellaSwag | 56.38 | 55.50 | 55.44 | -0.06 |
+| MMLU | 65.47 | 64.68 | 64.62 | -0.06 |
+| PIQA | 77.69 | 78.35 | 77.97 | -0.38 |
+| Winogrande | 69.22 | 68.98 | 68.51 | -0.47 |
+| OpenBookQA | 32.80 | 31.40 | 30.80 | -0.60 |
+| ARC Challenge | 45.90 | 47.61 | 46.76 | -0.85 |
+| BoolQ | 80.12 | 80.95 | 79.88 | -1.07 |
+| RTE | 81.95 | 83.39 | 82.31 | -1.08 |
+| ARC Easy | 76.89 | 78.24 | 76.43 | -1.81 |
+
+A tie as well, leaning the reference's way as the perplexity does, by 0.54
+percent there: MRound is 0.11 points behind on the mean and leads on three
+tasks, LAMBADA and the two TruthfulQA tasks, and of the nine it trails, only ARC
+Easy by more than two of its standard errors (1.81 points against 0.87). On
+`acc_norm` the reference leads, 63.84 against 62.90, above the original's 63.23,
+while LAMBADA's own perplexity favors MRound, 4.61 against 4.68 (the original
+4.46). The SmolLM2-135M-Instruct row went through the suite with that model's
+other two tables (Mixed precision, below), and there the suite does not show the
+14.59 percent.
 
 **Against GPTQ and AWQ.** The reference is the bar because it implements the
 method MRound implements, which says nothing about where that method sits among
@@ -611,7 +720,7 @@ a change of seed does:
 | | **mean** | **13.0865** | 13.3598 | **-2.05 percent** | 13.3478 | **-1.96 percent** | |
 
 The originals score 14.3248, 9.6651, 8.5719 and 7.3308, and MRound's checkpoints
-are 3.02, 4.91, 6.19 and 5.08 percent larger than the reference's packed at the
+are 2.63, 4.27, 5.37 and 4.42 percent larger than the reference's packed at the
 same width. The 3 billion parameter arms and the 7 billion one at seed 43 ran
 before the change, with the rate given by hand; the tree that made the change
 writes at its default the same checkpoint it writes with that rate given by
@@ -633,7 +742,13 @@ the same method, and not a separation. Against the default tuning the ranges
 are apart from 0.5 to 3 billion and overlap at 7 billion, where the reference's
 two tunings are level, 13.3598 and 13.3478, and MRound is about 2 percent ahead
 of both. The means are ratios of the means; averaging the per seed ratios moves
-none by more than 0.54 points. In the checkpoint distance the scoring runs print
+none by more than 0.54 points. The reference's side of the 0.5 billion parameter
+table stands on torch 2.13.0. Its six arms made again on 2.16.0 leave MRound
+ahead on every seed of both tunings, and by other margins: 20.78 percent on the
+means against the default tuning and 14.91 against the SignRound v2 one, the
+ranges apart for both (rows 387 and 393 to 397; Which release of the reference,
+below). So this table says who is ahead there and not by how much. In the
+checkpoint distance the scoring runs print
 (their own output, not a ledger figure), MRound's weights sit 0.297 to 0.312
 from the reference's SignRound v2 weights of the same seed at every size, as far
 as the reference's own checkpoints sit from each other when only the seed or the
@@ -682,13 +797,84 @@ where on wikitext2 the two sets are level (0.17 percent apart): at the earlier
 rate the suite put MRound 2.05 and 0.49 points ahead of the two tunings, both on
 every seed.
 
+**Zero shot tasks at 1.5 and 3 billion parameters**, in the same form, each
+MRound checkpoint against both of the reference's arms of its seed: on
+Qwen2.5-1.5B-Instruct (rows 330 to 335, of rows 165 to 170),
+
+| task | original | MRound | the reference's default | MRound against it | per seed | the reference's SignRound v2 | MRound against it | per seed |
+|---|---|---|---|---|---|---|---|---|
+| mean of the twelve | 57.82 | 45.24 | 42.67 | +2.57 points | +2.40 to +2.79 | 44.57 | +0.67 points | +0.03 to +1.07 |
+| LAMBADA | 61.03 | 40.55 | 29.75 | +10.80 | +9.37 to +13.00 | 37.89 | +2.66 | +1.94 to +3.61 |
+| MMLU | 60.11 | 29.62 | 25.26 | +4.35 | +2.12 to +5.58 | 28.79 | +0.83 | -3.07 to +6.39 |
+| OpenBookQA | 31.80 | 23.47 | 20.13 | +3.33 | +1.80 to +4.80 | 23.27 | +0.20 | -0.40 to +0.80 |
+| ARC Easy | 76.85 | 61.71 | 58.45 | +3.27 | +2.06 to +5.60 | 60.73 | +0.98 | -0.08 to +1.81 |
+| PIQA | 76.28 | 66.94 | 64.58 | +2.36 | +1.14 to +2.99 | 66.76 | +0.18 | -0.76 to +0.92 |
+| ARC Challenge | 43.34 | 29.75 | 27.93 | +1.82 | +1.37 to +2.39 | 29.18 | +0.57 | -0.60 to +1.19 |
+| HellaSwag | 50.79 | 37.88 | 36.11 | +1.76 | +1.52 to +2.18 | 37.46 | +0.41 | +0.36 to +0.49 |
+| Winogrande | 62.90 | 57.43 | 55.96 | +1.47 | +1.03 to +1.74 | 57.72 | -0.29 | -0.87 to +0.32 |
+| TruthfulQA MC1 | 31.09 | 26.36 | 25.13 | +1.22 | -1.84 to +3.18 | 26.44 | -0.08 | -0.37 to +0.12 |
+| TruthfulQA MC2 | 46.60 | 42.09 | 41.57 | +0.52 | -1.66 to +2.79 | 41.25 | +0.84 | -0.26 to +1.83 |
+| RTE | 75.09 | 62.33 | 62.09 | +0.24 | -2.89 to +1.81 | 62.33 | 0.00 | -2.53 to +5.05 |
+| BoolQ | 78.01 | 64.75 | 65.07 | -0.32 | -2.81 to +2.72 | 63.03 | +1.72 | +0.46 to +2.69 |
+
+and on Qwen2.5-3B-Instruct (rows 339 to 344, of rows 151, 152 and 155 to 158):
+
+| task | original | MRound | the reference's default | MRound against it | per seed | the reference's SignRound v2 | MRound against it | per seed |
+|---|---|---|---|---|---|---|---|---|
+| mean of the twelve | 62.77 | 49.97 | 47.11 | +2.86 points | +2.03 to +4.10 | 48.57 | +1.40 points | -0.59 to +2.47 |
+| LAMBADA | 66.23 | 51.17 | 38.36 | +12.81 | +11.47 to +13.76 | 50.13 | +1.03 | -1.18 to +3.47 |
+| OpenBookQA | 32.80 | 25.00 | 19.53 | +5.47 | +4.40 to +6.40 | 24.53 | +0.47 | -0.80 to +1.60 |
+| RTE | 81.95 | 67.75 | 62.70 | +5.05 | -12.64 to +24.55 | 61.25 | +6.50 | -20.22 to +20.58 |
+| ARC Easy | 76.89 | 66.99 | 62.08 | +4.91 | +2.36 to +8.00 | 67.93 | -0.94 | -1.89 to -0.25 |
+| ARC Challenge | 45.90 | 34.67 | 32.34 | +2.33 | +0.94 to +4.61 | 34.04 | +0.63 | -0.60 to +1.28 |
+| HellaSwag | 56.38 | 42.47 | 40.25 | +2.22 | +2.03 to +2.38 | 41.88 | +0.60 | -0.12 to +1.22 |
+| PIQA | 77.69 | 69.97 | 68.17 | +1.80 | +0.11 to +2.72 | 69.77 | +0.20 | -0.82 to +0.98 |
+| Winogrande | 69.22 | 58.70 | 57.01 | +1.68 | +0.79 to +2.68 | 59.72 | -1.03 | -2.13 to +0.47 |
+| MMLU | 65.47 | 39.13 | 38.06 | +1.06 | -3.08 to +3.26 | 37.44 | +1.68 | -1.24 to +3.72 |
+| TruthfulQA MC1 | 41.86 | 31.99 | 32.31 | -0.33 | -2.57 to +1.10 | 30.11 | +1.88 | +0.12 to +3.79 |
+| BoolQ | 80.12 | 63.68 | 64.60 | -0.92 | -5.87 to +4.46 | 59.42 | +4.26 | +3.30 to +4.86 |
+| TruthfulQA MC2 | 58.68 | 48.17 | 49.94 | -1.77 | -5.25 to +0.38 | 46.63 | +1.54 | -2.12 to +5.06 |
+
+Against the default tuning the suite shows the perplexity margin at both sizes,
+as at half a billion: MRound is ahead on every seed, by 2.40 to 2.79 points at
+1.5 billion and by 2.03 to 4.10 at 3 billion, with the ranges apart (MRound's
+worst draw 44.59 against the reference's best 43.07, and 49.66 against 47.99),
+and it leads on ten, eleven and ten of the twelve tasks at 1.5 billion and on
+nine, ten and ten at 3 billion; LAMBADA moves most, by 10.80 and 12.81 points on the means. Against the
+reference's own SignRound v2 tuning MRound is ahead on the mean at both sizes,
+by 0.67 points at 1.5 billion, on every seed (by 0.03 to 1.07), and by 1.40 at 3
+billion, on two seeds of three, the ranges overlapping at both. The seed it is
+behind on at 3 billion, 43, by 0.59 points, is RTE's: there the reference's arm
+answers 215 of the 277 documents right and MRound's 159, which moves that seed's
+mean by 1.68 points, and the other eleven tasks put MRound 1.19 points ahead. At
+this width on that model RTE spreads by 17.3 to 25.6 points across the three
+seeds within each column and BoolQ by 11.4 to 17.2, where no other task spreads
+by more than 8.1, so on those two a score says more about the seed than about
+the implementation, as on three tasks at mixed 2.5 on half a billion (Mixed
+precision, below).
+
+On the measures nearest to perplexity MRound leads the default tuning at every
+seed of both sizes: on `acc_norm` over its five tasks (46.75 to 47.66 against
+44.39 to 45.30, and 51.87 to 52.76 against 48.03 to 50.22), and on LAMBADA's own
+perplexity, about half the reference's (19.24 to 22.30 against 37.36 to 50.90,
+and 10.15 to 10.41 against 20.98 to 25.28; the originals 5.90 and 4.46). It
+leads the SignRound v2 tuning on both at every seed at 1.5 billion and on two
+seeds of three at 3 billion. On the mean MRound loses 83 and 82 percent of what
+the default tuning loses to the original at the two sizes, and 95 and 90 percent
+of what the SignRound v2 tuning loses, where at half a billion it is 85 and 99.
+The option closes 74 and 51 percent of the suite's lead at the two sizes, where
+it closes 67 and 81 percent of the gap in mean perplexity (92 and 77 at half a
+billion): at 3 billion the suite keeps more of MRound's lead against the option
+than the perplexity does.
+
 At its earlier rate MRound was 9.25, 0.78 and 1.25 percent ahead of the
 SignRound v2 tuning on the means and 5.87 behind (rows 105 to 107, 131 to 133,
 127 to 129, and 134, 137 and 139), and 30.63, 12.25 and 13.51 ahead of the
 default tuning and 5.96 behind (rows 88, 33 and 89, 92 to 94, 124 to 126, and
 135, 138 and 140). The change moved the 1.5 billion table by 5.65 percent, the 3
 billion by 2.20 and the 7 billion by 7.47, and left the 0.5 billion level, 0.17
-percent, against checkpoints from earlier trees as well as an earlier rate. The
+percent, against checkpoints from earlier trees and of an earlier rounding
+(Mixed precision, below) as well as an earlier rate. The
 tables that follow were tuned at that rate and stay as its record: each stands
 as measured, and none is the current default's.
 
@@ -704,7 +890,7 @@ and at its default tuning on every row:
 | **mean** | **56.4871** | **39.1842** | **-30.63 percent** | |
 
 The margin survives the spread: MRound's worst draw beats the reference's best
-by 16.45 percent. Size is +3.02 percent throughout. The mean quoted is the ratio
+by 16.45 percent. Size is +2.63 percent throughout. The mean quoted is the ratio
 of the means; averaging the three per seed ratios instead gives 30.13 percent,
 and the per seed ratios themselves run from 25.10 to 37.64, so the mean is not
 quoted without them. The reference's own three draws span 24.35 percent of
@@ -742,7 +928,9 @@ each depends on the default draw it is taken against: against the default arms
 of the same seeds under 0.14.2 (rows 31, 34 and 37) the same three arms are
 18.23, 18.71 and 17.34 percent lower, and the gap closed is 70 percent. Read
 together they say that most of the margin in the earlier rate's first table sat
-between the reference's two tunings and not between the two implementations. The
+between the reference's two tunings and not between the two implementations.
+That reading is one environment's: on torch 2.16.0 the option takes 6.91 percent
+off the mean and not 23.56 (Which release of the reference, below). The
 two ranges overlap here, as they did in no other three seed perplexity table in
 this document when it was measured: MRound's worst draw is 2.54 percent behind
 the reference's best. The mean of the per seed ratios is 9.02 percent and they
@@ -751,15 +939,16 @@ quoted to show how little three points constrain, runs from 19.3 percent ahead
 to 1.3 behind. So this table supports a paired statement, that MRound's
 checkpoint scored better on each of three calibration draws against the
 reference running the same method, and not the stronger one that table supports.
-Size is the same +3.02 percent. With the option on the reference's three draws
+Size is the same +2.63 percent. With the option on the reference's three draws
 span 17.36 percent of their mean, against 24.35 for the default arms under this
 release and 16.84 for the default arms of the same seeds under 0.14.2, so three
 draws do not show the option steadying it.
 
-One thing this table does not settle. The reference's documentation recommends
-the option together with its stronger recipe at 2 bits, and no arm on either
-side has run that recipe at this width. A second, listed here until 2026-10-09,
-is settled. The Linux machine's operating system changed release between the
+Two things this table left open are settled. The reference's documentation
+recommends the option together with its stronger recipe at 2 bits; with both
+sides at that recipe MRound is 3.07 percent ahead on the means, on every seed,
+the ranges overlapping (The reference at its stronger recipe, below). The other
+was the machine. Its operating system changed release between the
 two sets of reference arms (rows 105 to 107 record Ubuntu 26.04.1, rows 88, 33
 and 89 Ubuntu 24.04, the package inventory being the same one), and the machine
 was then reinstalled and its environment rebuilt. On the reinstalled system
@@ -876,7 +1065,7 @@ have taken three days), MRound on the current tree:
 | 44 | 26.1110 | 22.5277 | -13.72 percent | row 94 |
 | **mean** | **24.6497** | **21.6290** | **-12.25 percent** | |
 
-MRound's worst draw beats the reference's best by 4.81 percent. Size is +4.91
+MRound's worst draw beats the reference's best by 4.81 percent. Size is +4.27
 percent. The mean of the per seed ratios is 12.19 percent. This table replaced
 a single seed on 2026-09-27, row 36: 23.9091 against 21.4767, a margin of
 10.17 percent, with the reference on the Linux CPU under 0.14.2 and MRound on
@@ -895,7 +1084,7 @@ autocast, uncompiled), MRound on one tree:
 | 44 | 19.6877 | 16.8030 | -14.65 percent | row 126 |
 | **mean** | **19.8912** | **17.2031** | **-13.51 percent** | |
 
-MRound's worst draw beats the reference's best by 8.78 percent. Size is +6.19
+MRound's worst draw beats the reference's best by 8.78 percent. Size is +5.37
 percent. The mean of the per seed ratios is 13.53 percent; a 95 percent
 Student interval on the three runs from 7.6 to 19.4 percent ahead, where the
 same interval on the 1.5 billion table runs from 6.0 to 18.4. The reference's
@@ -934,7 +1123,7 @@ Qwen2.5-0.5B-Instruct at 2 bits it closed 77: at this size nearly all of the
 default table's margin sat between the reference's two tunings. The seed on
 which MRound is behind is its own worst draw, 6.7 percent above its other two,
 which agree to 0.27 percent, while the reference's three arms with the option
-on span 2.33 percent of their mean. Size is +6.19 percent. Both tunings ran
+on span 2.33 percent of their mean. Size is +5.37 percent. Both tunings ran
 uncompiled on that device, so the pair gives the option's cost without a
 compiler's share in it: the block loop took 22,936 to 22,945 s with the option
 on against 21,754 to 21,767 s without, 5.4 to 5.5 percent longer, and the
@@ -944,18 +1133,25 @@ One more model at the same scheme, one seed:
 
 | model | original | reference | MRound | MRound against it | size | ledger |
 |---|---|---|---|---|---|---|
-| SmolLM2-135M-Instruct | 17.5077 | 86.9820 | 58.4582 | -32.79 percent | +3.92 percent | row 35 |
+| SmolLM2-135M-Instruct | 17.5077 | 86.9820 | 56.8475 | -34.64 percent | +3.42 percent | row 380 |
+
+The task suite does not bear this row out: it puts the reference 1.46 points
+ahead on the mean (row 388; Zero shot tasks on SmolLM2-135M-Instruct, under
+Mixed precision below). Until 2026-12-30 the row was row 35, MRound's checkpoint
+of its earlier rate and earlier rounding against the same reference arm:
+58.4582, 32.79 percent ahead, and level on the suite, 0.14 points ahead (row
+323).
 
 Note the absolute numbers. At 2 bits both implementations produce models far
 worse than the original, and the interesting claim is the gap between them, not
 that either result is good. At MRound's earlier rate, against the reference's
 default tuning the margin narrowed as the model grew to 1.5 billion parameters,
-32.79 percent at 135 million, 30.63 at 0.5 billion and 12.25 at 1.5 billion, and
-then stopped narrowing: it is 13.51 percent at 3 billion, inside the range of
-the 1.5 billion table's per seed margins, the last three sizes on three seeds
-each. MRound's penalty over the original is 51 to 65 percent of the reference's
-at 0.5 billion, 77 to 84 percent at 1.5 billion and 73 to 81 percent at 3
-billion. Against the reference's own SignRound v2 tuning, the method MRound
+32.79 percent at 135 million (row 35), 30.63 at 0.5 billion and 12.25 at 1.5
+billion, and then stopped narrowing: it is 13.51 percent at 3 billion, inside
+the range of the 1.5 billion table's per seed margins, the last three sizes on
+three seeds each. MRound's penalty over the original is 51 to 65 percent of the
+reference's at 0.5 billion, 77 to 84 percent at 1.5 billion and 73 to 81 percent
+at 3 billion. Against the reference's own SignRound v2 tuning, the method MRound
 implements, the margin was 9.25 percent at 0.5 billion and 1.25 at 3 billion,
 where the two were level, and MRound's penalty is 81 to 92 percent of the
 reference's at the smaller size and 92 to 106 at the larger: against that tuning
@@ -963,9 +1159,11 @@ the lead shrank as the model grew, to nothing at 3 billion, on the two sizes
 these tables measure. Most of each margin against the default tuning is the
 difference between the reference's two tunings, 77 percent of the gap in mean
 perplexity at 0.5 billion and 92 at 3 billion, and the curve against the default
-says little about the two implementations. At the current rate (the table at the
-head of this section) the margins against the default tuning are 30.52, 17.21,
-15.42 and 1.96 percent from 0.5 to 7 billion, and against the SignRound v2
+says little about the two implementations; on torch 2.16.0 the 77 is 33 (Which
+release of the reference, below). At the current rate (the table at the head of
+this section and the row above) the margins against the default tuning are 34.64
+percent at 135 million, on one seed, and 30.52, 17.21, 15.42 and 1.96 from 0.5
+to 7 billion, and against the SignRound v2
 tuning 9.10, 6.38, 3.43 and 2.05: the lead still shrinks with size against the
 method MRound implements, and holds on every seed to 7 billion. The caveat on
 every number in this document stands either way: they come from models of seven
@@ -975,8 +1173,8 @@ billion parameters or fewer, the largest at 2 bits only.
 
 | width | original | reference | MRound | MRound against it | size | ledger |
 |---|---|---|---|---|---|---|
-| 8 bits | 14.3248 | 14.3261 | 14.3246 | -0.01 percent | +1.75 percent | row 243 |
-| 3 bits, three seeds | 14.3248 | 18.6983 | 17.8438 | **-4.57 percent** | +2.69 percent | rows 244, 252 and 253 |
+| 8 bits | 14.3248 | 14.3261 | 14.3246 | -0.01 percent | +0.87 percent | row 243 |
+| 3 bits, three seeds | 14.3248 | 18.6983 | 17.8438 | **-4.57 percent** | +2.18 percent | rows 244, 252 and 253 |
 
 Qwen2.5-0.5B-Instruct, the reference's default tuning under auto-round 0.15.0 on
 the Linux machine's integrated GPU, as at 4 bits from 1.5 billion parameters up:
@@ -1100,6 +1298,42 @@ points, MMLU by 2.81 and LAMBADA by 2.06), and behind on four, none by more than
 like round-to-nearest, scores above the original. On LAMBADA's own perplexity
 the reference scores 20.84 at 3 bits against MRound's 19.54.
 
+**The 3 bit seeds on the tasks.** Seeds 43 and 44 of the 3 bit table (rows 328
+and 329, of rows 252 and 253) beside seed 42's row 249, in the form of the 2 bit
+tables:
+
+| task | original | reference | MRound | MRound against it | per seed |
+|---|---|---|---|---|---|
+| mean of the twelve | 48.42 | 44.63 | 45.58 | +0.95 points | +0.69 to +1.44 |
+| BoolQ | 67.89 | 58.84 | 66.00 | +7.17 | +3.55 to +9.30 |
+| MMLU | 45.84 | 37.99 | 39.66 | +1.67 | +0.85 to +2.81 |
+| ARC Easy | 65.57 | 61.67 | 63.09 | +1.42 | +0.34 to +2.36 |
+| Winogrande | 55.80 | 54.91 | 56.25 | +1.34 | +0.08 to +2.37 |
+| PIQA | 70.40 | 67.70 | 68.70 | +1.00 | +0.44 to +1.63 |
+| RTE | 61.37 | 55.48 | 56.32 | +0.84 | -3.25 to +5.42 |
+| LAMBADA | 50.09 | 41.03 | 41.22 | +0.19 | -0.99 to +2.06 |
+| HellaSwag | 40.59 | 37.02 | 37.11 | +0.09 | -0.02 to +0.27 |
+| TruthfulQA MC2 | 41.82 | 43.40 | 43.19 | -0.21 | -1.43 to +0.56 |
+| TruthfulQA MC1 | 26.81 | 27.46 | 27.13 | -0.33 | -1.59 to +0.61 |
+| ARC Challenge | 30.80 | 27.79 | 27.22 | -0.57 | -1.79 to +0.77 |
+| OpenBookQA | 24.00 | 22.27 | 21.07 | -1.20 | -3.00 to +0.80 |
+
+The suite shows the perplexity's win. MRound is ahead on every seed, by 0.72,
+0.69 and 1.44 points (45.42, 45.19 and 46.13 against 44.70, 44.50 and 44.69),
+the ranges apart, its worst draw 0.49 points above the reference's best, and it
+leads on eight, ten and seven of the twelve tasks, with one even on seed 44,
+while no task favors the reference at every seed. Read by the perplexity table's
+rule, a lead on the means larger than the larger of the two sides' own spreads
+over the three seeds, it is a win here too, if only just: 0.95 points against
+MRound's spread of 0.94 (the reference's is 0.20). On the means MRound loses
+2.84 points of the original's 48.42 and the reference 3.79, so MRound's loss is
+three quarters of the reference's. BoolQ moves most, 7.17 points on the mean,
+MRound's three arms at 65.63 to 66.64 and the reference's at 56.45 to 63.09 (the
+original 67.89); `acc_norm` favors MRound at every seed, by 0.20 to 0.46 points,
+and LAMBADA's own perplexity is split, MRound's on seed 42 (19.54 against 20.84)
+and the reference's on seeds 43 and 44 (20.25 and 18.45 against 20.51 and
+19.45).
+
 ## Mixed precision at an average of 2.5 bits
 
 Per layer widths chosen from {2, 3, 4} under an exact size budget, group size 64,
@@ -1110,10 +1344,10 @@ the same sensitivity scoring budget. Three seeds each, on two architectures:
 
 | seed | reference | MRound | MRound against it | ledger |
 |---|---|---|---|---|
-| 42 | 28.4685 | 22.9964 | -19.22 percent | row 43 |
-| 43 | 28.3806 | 21.6389 | -23.75 percent | row 45 |
-| 44 | 27.7606 | 22.4770 | -19.03 percent | row 46 |
-| **mean** | **28.2033** | **22.3707** | **-20.68 percent** | |
+| 42 | 28.4685 | 23.4063 | -17.78 percent | row 216 |
+| 43 | 28.3806 | 21.6517 | -23.71 percent | row 220 |
+| 44 | 27.7606 | 22.6273 | -18.49 percent | row 224 |
+| **mean** | **28.2033** | **22.5618** | **-20.00 percent** | |
 
 **SmolLM2-135M-Instruct**, original 17.5077:
 
@@ -1124,8 +1358,8 @@ the same sensitivity scoring budget. Three seeds each, on two architectures:
 | 44 | 52.3194 | 30.0735 | -42.52 percent | row 51 |
 | **mean** | **52.0300** | **30.3866** | **-41.60 percent** | |
 
-On both models the worst MRound draw beats the best reference draw: by 17.16
-percent on Qwen and 39.16 on SmolLM2. Size is +2.85 and +3.64 percent.
+On both models the worst MRound draw beats the best reference draw: by 15.69
+percent on Qwen and 39.16 on SmolLM2. Size is +2.39 and +3.07 percent.
 
 **Against the reference's own SignRound v2 tuning.** The three
 Qwen2.5-0.5B-Instruct seeds again with the reference's `enable_alg_ext` turned
@@ -1138,51 +1372,50 @@ MRound's column is the same three checkpoints:
 
 | seed | reference | MRound | MRound against it | the reference's default arm | ledger |
 |---|---|---|---|---|---|
-| 42 | 26.3575 | 22.9964 | -12.75 percent | 28.4685 | row 108 |
-| 43 | 25.1924 | 21.6389 | -14.11 percent | 28.3806 | row 109 |
-| 44 | 25.4831 | 22.4770 | -11.80 percent | 27.7606 | row 110 |
-| **mean** | **25.6777** | **22.3707** | **-12.88 percent** | 28.2033 | |
+| 42 | 26.3575 | 23.4063 | -11.20 percent | 28.4685 | row 215 |
+| 43 | 25.1924 | 21.6517 | -14.05 percent | 28.3806 | row 219 |
+| 44 | 25.4831 | 22.6273 | -11.21 percent | 27.7606 | row 223 |
+| **mean** | **25.6777** | **22.5618** | **-12.13 percent** | 28.2033 | |
 
 MRound is ahead on every seed, and here the two ranges stay apart: its worst
-draw beats the reference's best by 8.72 percent, 2.20 points of perplexity
-where the default arms left 4.76. The mean of the per seed ratios is the same
-12.88 percent and they run from 11.80 to 14.11; a 95 percent Student interval
+draw beats the reference's best by 7.09 percent, 1.79 points of perplexity where
+the default arms left 4.35. The mean of the per seed ratios is 12.15 percent and
+they run from 11.20 to 14.05; a 95 percent Student interval
 on those three points, quoted as at 2 bits to show how little three points
-constrain, runs from 15.8 percent ahead to 10.0 ahead. So this table supports
+constrain, runs from 16.2 percent ahead to 8.1 ahead. So this table supports
 the statement the first one supports, on a smaller margin. With the option on
 the reference scores 7.42, 11.23 and 8.20 percent below its default arm of the
-same seed, 8.95 percent on the mean, which closes 43 percent of the gap in
-mean perplexity (38.6 to 47.3 percent seed by seed) where at 2 bits it closed
+same seed, 8.95 percent on the mean, which closes 45 percent of the gap in mean
+perplexity (41.7 to 47.4 percent seed by seed) where at 2 bits it closed
 77: at this scheme less than half of the margin sat between the reference's
 two tunings. Each of those is one draw against another, and at this scheme a
-default arm
-has moved by 2.8 to 3.6 percent under a change of device or of release alone
-(rows 84 and 87 against 45, rows 45 and 46 against 41 and 42); the three arms
-with the option on, 25.19 to 26.36, sit a point below every default arm the
-ledger holds at this recipe, 27.36 to 29.24. The reference's allocation is no
-part of the difference: all six of its checkpoints, with the option and
+default arm has moved by 2.8 to 3.6 percent under a change of device or of
+release alone (rows 84 and 87 against 45, rows 45 and 46 against 41 and 42); the
+three arms with the option on, 25.19 to 26.36, sit a point below every default
+arm the ledger holds at this recipe, 27.36 to 29.24. The reference's allocation
+is no part of the difference: all six of its checkpoints, with the option and
 without, give every layer the same width, 58 at 2 bits and 110 at 3. Size is
-the same +2.85 percent. With the option on the reference's three draws span
+the same +2.39 percent. With the option on the reference's three draws span
 4.54 percent of their mean against 2.51 for the default arms, so here too
 three draws do not show the option steadying it.
 
-What this table does not settle is what the 2 bit one does not. The option
-together with the reference's stronger recipe has not been run on either side:
-at seed 42 the recipe alone took the reference to 25.8199 (The reference at its
-stronger recipe, below) and the option alone to 26.3575. These arms too were
-produced after the Linux machine's operating system changed release (rows 108
-to 110 record Ubuntu 26.04.1, rows 43, 45 and 46 Ubuntu 24.04, the package
-inventory being the same one). The 2 bit control, both tunings of one seed
-produced again on one system and each the same checkpoint to the bit, is taken
-to hold here as well, the block loop being the same code and the allocation the
-same in all six exports, so the two reference columns are read as differing in
-the option alone, which no mixed arm produced twice has shown; the head to head
-in each row does not depend on it. The reference's times are stated for the
-record: 20,123 to 20,125 s with the option on against 17,417 to 22,004 s
-without, the longest of those holding a 70 minute scheme search that the others
-read from cache, and block loops 13.0 to 15.6 percent longer with the option
-on, read across the change of system, where at 2 bits that reading gave 15 to
-17 percent and one system 13.2. SmolLM2-135M-Instruct's table has no such arms.
+The option together with the reference's stronger recipe has a table of its own
+below (The reference at its stronger recipe): with both sides at that recipe
+MRound is 7.21 percent ahead on the means, on every seed, the ranges apart.
+These arms too were produced after the Linux machine's operating system changed
+release (rows 215, 219 and 223 record Ubuntu 26.04.1, rows 216, 220 and 224
+Ubuntu 24.04, the package inventory being the same one). The 2 bit control, both
+tunings of one seed produced again on one system and each the same checkpoint to
+the bit, is taken to hold here as well, the block loop being the same code and
+the allocation the same in all six exports, so the two reference columns are
+read as differing in the option alone, which no mixed arm produced twice has
+shown; the head to head in each row does not depend on it. The reference's times
+are stated for the record: 20,123 to 20,125 s with the option on against 17,417
+to 22,004 s without, the longest of those holding a 70 minute scheme search that
+the others read from cache, and block loops 13.0 to 15.6 percent longer with the
+option on, read across the change of system, where at 2 bits that reading gave
+15 to 17 percent and one system 13.2. SmolLM2-135M-Instruct's table has no such
+arms.
 
 **Qwen2.5-3B-Instruct, against both of the reference's tunings**, original
 8.5719. The reference's six arms ran on the Linux machine's integrated GPU in
@@ -1231,7 +1464,7 @@ block probe on four windows at seed 42, which is not a ledger row). One other
 departure of MRound's was tested and ruled out: tuned with the outlier
 suppressed loss in every block that holds a layer below 4 bits, as the
 reference's SignRound v2 is, MRound scored 0.43 to 2.23 percent worse on every
-seed (rows 187 to 192). Size is +5.51 percent against the reference packed at
+seed (rows 187 to 192). Size is +4.61 percent against the reference packed at
 its widths, at either allocation. What MRound's allocator got wrong at this size
 was the gradient its scores were taken from.
 
@@ -1261,7 +1494,7 @@ on 135 to 146. It spends the budget where AutoScheme does, 3.01 bits a weight at
 the second block, 2.18 in blocks 8 to 22 and 2.89 in blocks 23 to 35, and at the
 second block its error on the original model's input is level with the
 reference's (the block probe at seed 42). The three draws span 3.49 percent of
-their mean. Size is +5.51 percent, as at either other allocation. This table is
+their mean. Size is +4.61 percent, as at either other allocation. This table is
 what MRound produces at 3B as it ships, and the first is what it produced before
 the change, which the next paragraph says is made by size.
 
@@ -1291,99 +1524,241 @@ Qwen2.5-0.5B-Instruct `own_width` leads the arms with the option on by 2.55
 percent on the mean, behind on seed 44 by 0.08, where the widest gradients lead
 them by 12.13 on every seed.
 
-The widest runs repeat the published tables' configuration on the current tree.
+The widest runs are the two tables at the head of this section.
 On SmolLM2-135M-Instruct they reproduce rows 49 to 51 exactly. On
-Qwen2.5-0.5B-Instruct they score 23.4063, 21.6517 and 22.6273, which is 1.78,
-0.06 and 0.67 percent above rows 43, 45 and 46 and 0.85 on the mean, with
-allocations of the same counts at every seed; the cause has not been isolated.
-Against those runs MRound leads the reference's default arms by 20.00 percent on
-the mean where the table above reads 20.68, and the arms with the option on by
-12.13 where it reads 12.88, its worst draw still ahead of the reference's best
-in both.
+Qwen2.5-0.5B-Instruct they replaced, on 2026-12-30, the checkpoints of September
+that the table held until then: rows 43, 45 and 46, at 22.9964, 21.6389 and
+22.4770, 20.68 percent ahead of the reference's default arms on the mean and
+12.88 of the arms with the option on (rows 108 to 110). The current tree's runs
+score 1.78, 0.06 and 0.67 percent above those, 0.85 on the mean, with
+allocations of the same counts at every seed, and MRound's worst draw is ahead
+of the reference's best in both forms of both tables.
+
+**Why they differ: one float32 value.** Until 2026-09-17 MRound's rounding on
+MLX took 0.5 plus one unit in the last place down to 0 where it belongs at 1,
+and the checkpoints of rows 43, 45 and 46 were tuned with it, the ones on
+SmolLM2-135M-Instruct after it. Put back for one run on the current tree, that
+one construction writes row 43's checkpoint to the byte, 0 of 357,826,560
+weights different, so nothing else between the two trees moved it. It moves a
+draw and not a level: these three seeds score a little worse with the rounding
+right, while 4 bits on this model (15.0260 against 15.0807) and 2 bits on
+Qwen2.5-1.5B-Instruct (20.8947 against 21.4767) scored better in the later of
+the two checkpoints made on either side of that date. SmolLM2-135M-Instruct's 2
+bit row was tuned again on the current tree for the same reason (row 380 in
+place of row 35). One table of this document still holds checkpoints tuned with
+that rounding, the earlier rate's 2 bit table on
+Qwen2.5-0.5B-Instruct, which stays as the record it is.
 
 **Zero shot tasks** on the first Qwen2.5-0.5B-Instruct table's three pairs of
-checkpoints, the reference at its default tuning (rows 101 to 103, scored on
-the Apple GPU as described above), in the form of the 2 bit one:
+checkpoints, the reference at its default tuning (rows 381, 383 and 385, scored
+on the Apple GPU as described above), in the form of the 2 bit one:
 
 | task | original | reference | MRound | MRound against it | per seed |
 |---|---|---|---|---|---|
-| mean of the twelve | 48.42 | 41.83 | 42.52 | +0.69 points | -0.46 to +1.82 |
-| LAMBADA | 50.09 | 33.12 | 38.40 | +5.28 | +2.64 to +7.72 |
-| BoolQ | 67.89 | 59.22 | 62.61 | +3.39 | -1.53 to +10.95 |
-| ARC Easy | 65.57 | 55.68 | 57.93 | +2.24 | +0.04 to +3.91 |
-| Winogrande | 55.80 | 53.75 | 55.22 | +1.47 | +1.10 to +2.05 |
-| MMLU | 45.84 | 28.48 | 29.72 | +1.24 | -8.17 to +7.96 |
-| PIQA | 70.40 | 64.51 | 65.54 | +1.03 | +0.76 to +1.31 |
-| HellaSwag | 40.59 | 34.14 | 34.55 | +0.42 | +0.26 to +0.52 |
-| TruthfulQA MC2 | 41.82 | 42.98 | 42.53 | -0.45 | -0.94 to 0.00 |
-| TruthfulQA MC1 | 26.81 | 27.09 | 26.44 | -0.65 | -1.22 to +0.24 |
-| ARC Challenge | 30.80 | 25.51 | 24.77 | -0.74 | -0.85 to -0.60 |
-| OpenBookQA | 24.00 | 20.87 | 19.53 | -1.33 | -2.40 to +0.60 |
-| RTE | 61.37 | 56.56 | 52.95 | -3.61 | -9.39 to +0.36 |
+| mean of the twelve | 48.42 | 41.83 | 42.73 | +0.91 points | -0.05 to +2.26 |
+| LAMBADA | 50.09 | 33.12 | 38.42 | +5.30 | +2.95 to +7.49 |
+| BoolQ | 67.89 | 59.22 | 62.99 | +3.77 | -1.10 to +12.29 |
+| MMLU | 45.84 | 28.48 | 30.82 | +2.34 | -8.41 to +9.83 |
+| ARC Easy | 65.57 | 55.68 | 58.00 | +2.31 | +0.80 to +3.16 |
+| PIQA | 70.40 | 64.51 | 66.18 | +1.67 | +1.25 to +2.07 |
+| TruthfulQA MC2 | 41.82 | 42.98 | 44.22 | +1.24 | +0.26 to +3.09 |
+| Winogrande | 55.80 | 53.75 | 54.49 | +0.74 | -0.16 to +1.82 |
+| HellaSwag | 40.59 | 34.14 | 34.56 | +0.42 | +0.35 to +0.56 |
+| TruthfulQA MC1 | 26.81 | 27.09 | 27.42 | +0.33 | -0.24 to +0.98 |
+| ARC Challenge | 30.80 | 25.51 | 24.57 | -0.94 | -1.28 to -0.60 |
+| OpenBookQA | 24.00 | 20.87 | 19.13 | -1.73 | -3.60 to +1.20 |
+| RTE | 61.37 | 56.56 | 51.99 | -4.57 | -9.75 to +1.08 |
 
-At mixed 2.5 the suite is equivocal. The perplexity margin of 20.68 percent,
-with the two sides' ranges 4.76 points of perplexity apart, becomes 0.69
+At mixed 2.5 the suite is equivocal. The perplexity margin of 20.00 percent,
+with the two sides' ranges 4.35 points of perplexity apart, becomes 0.91
 points of mean accuracy, and not on every seed: the means are 41.46, 41.20 and
-42.81 for the reference against 42.18, 43.02 and 42.35 for MRound, so the
-ranges overlap and MRound is behind on seed 44; it leads on six, eleven and six
-of the twelve tasks. What decides the sign is three tasks whose spread
+42.81 for the reference against 41.97, 43.46 and 42.76 for MRound, so the ranges
+overlap and MRound is behind on seed 44, by 0.05; it leads on eight, ten and
+seven of the twelve tasks. What decides the sign is three tasks whose spread
 across seeds within one implementation is larger than any difference between
 the two: the reference's MMLU runs from 24.15 to 34.17 percent, its BoolQ from
-51.68 to 63.15 and its RTE from 52.71 to 62.45, and MRound's MMLU from 26.00
-to 32.11, where every other task spreads by 3.2 points or less on either side.
-On those three a score says more about which checkpoint a seed happened to
-produce than about which implementation produced it, and they turn the 2 bit
-table's pattern around: there the reference's perplexities spanned 24 percent
-of their mean and its task means 0.30 points, here 2.5 percent and 1.61
-points, 1.09 of them from those three tasks. The tasks steady enough to read
-favor MRound at every seed on LAMBADA (by 2.6 to 7.7 points), Winogrande,
-PIQA, HellaSwag and ARC Easy (the last by 0.04 on one seed), and the reference
-at every seed on ARC Challenge (by 0.6 to 0.9). The mean of the nine without
-the three swinging tasks puts MRound ahead at every seed, by 0.85, 1.42 and
-0.16 points, but that rule was chosen after seeing the scores, so the twelve
+51.68 to 63.15 and its RTE from 52.71 to 62.45, and MRound's MMLU from 25.76 to
+33.98 and its RTE from 49.46 to 53.79, where every other task spreads by 3.2
+points or less on either side. On those three a score says more about which
+checkpoint a seed happened to produce than about which implementation produced
+it, and they turn the 2 bit table's pattern around: there the reference's
+perplexities spanned 24 percent of their mean and its task means 0.30 points,
+here 2.5 percent and 1.61 points, 1.09 of them from those three tasks. The tasks
+steady enough to read favor MRound at every seed on LAMBADA (by 2.95 to 7.49
+points), ARC Easy, PIQA, HellaSwag and TruthfulQA MC2, and the reference at
+every seed on ARC Challenge (by 0.60 to 1.28). The mean of the nine without the
+three swinging tasks puts MRound ahead at every seed, by 0.81, 1.79 and 0.51
+points, but that rule was chosen after seeing the reference's scores and
+MRound's earlier ones, so the twelve
 task mean stays the headline. `acc_norm` over its five tasks favors MRound at
-every seed (44.44, 44.59 and 44.52 against 42.81, 43.00 and 43.74; 50.12 for
-the original), and so does LAMBADA's own perplexity, 25 to 28 for MRound
-against 37 to 46 (11.73 for the original). SmolLM2-135M-Instruct's table has
-not been through the suite.
+every seed (44.69, 44.53 and 44.09 against 42.81, 43.00 and 43.74; 50.12 for the
+original), and so does LAMBADA's own perplexity, 23.75 to 29.16 for MRound
+against 37.00 to 46.31 (11.73 for the original). Until 2026-12-30 this table
+held September's checkpoints (rows 101 to 103, of rows 43, 45 and 46), 0.69
+points ahead on the mean, by 0.72 and 1.82 on seeds 42 and 43 and behind by 0.46
+on seed 44. SmolLM2-135M-Instruct's table went through the suite with that
+model's other two (below).
 
 **Zero shot tasks against the reference's own SignRound v2 tuning**, on the
-three pairs of the table with the option on (rows 114 to 116), in the same
+three pairs of the table with the option on (rows 382, 384 and 386), in the same
 form:
 
 | task | original | reference | MRound | MRound against it | per seed |
 |---|---|---|---|---|---|
-| mean of the twelve | 48.42 | 42.42 | 42.52 | +0.10 points | -0.34 to +0.37 |
-| LAMBADA | 50.09 | 35.99 | 38.40 | +2.41 | +1.79 to +2.76 |
-| ARC Easy | 65.57 | 56.59 | 57.93 | +1.33 | -0.42 to +2.65 |
-| Winogrande | 55.80 | 54.72 | 55.22 | +0.50 | -1.03 to +1.42 |
-| RTE | 61.37 | 52.47 | 52.95 | +0.48 | +0.36 to +0.72 |
-| BoolQ | 67.89 | 62.32 | 62.61 | +0.29 | -0.52 to +1.10 |
-| HellaSwag | 40.59 | 34.30 | 34.55 | +0.25 | -0.01 to +0.74 |
-| PIQA | 70.40 | 65.40 | 65.54 | +0.15 | -0.11 to +0.54 |
-| TruthfulQA MC2 | 41.82 | 42.44 | 42.53 | +0.09 | -0.99 to +1.12 |
-| ARC Challenge | 30.80 | 24.86 | 24.77 | -0.09 | -0.09 to -0.09 |
-| TruthfulQA MC1 | 26.81 | 27.25 | 26.44 | -0.82 | -1.47 to +0.12 |
-| OpenBookQA | 24.00 | 20.53 | 19.53 | -1.00 | -1.60 to -0.20 |
-| MMLU | 45.84 | 32.10 | 29.72 | -2.38 | -5.82 to -0.43 |
+| mean of the twelve | 48.42 | 42.42 | 42.73 | +0.32 points | +0.07 to +0.81 |
+| LAMBADA | 50.09 | 35.99 | 38.42 | +2.43 | +1.77 to +3.01 |
+| TruthfulQA MC2 | 41.82 | 42.44 | 44.22 | +1.78 | +0.21 to +3.23 |
+| ARC Easy | 65.57 | 56.59 | 58.00 | +1.40 | +0.34 to +1.98 |
+| PIQA | 70.40 | 65.40 | 66.18 | +0.78 | +0.49 to +1.20 |
+| BoolQ | 67.89 | 62.32 | 62.99 | +0.66 | -0.09 to +1.62 |
+| HellaSwag | 40.59 | 34.30 | 34.56 | +0.26 | -0.14 to +0.59 |
+| TruthfulQA MC1 | 26.81 | 27.25 | 27.42 | +0.16 | -0.73 to +1.59 |
+| Winogrande | 55.80 | 54.72 | 54.49 | -0.24 | -1.26 to +0.87 |
+| ARC Challenge | 30.80 | 24.86 | 24.57 | -0.28 | -0.51 to +0.09 |
+| RTE | 61.37 | 52.47 | 51.99 | -0.48 | -2.53 to +1.08 |
+| MMLU | 45.84 | 32.10 | 30.82 | -1.28 | -6.06 to +1.43 |
+| OpenBookQA | 24.00 | 20.53 | 19.13 | -1.40 | -2.00 to -0.60 |
 
-Here the suite's lead is 0.10 points where the default arms gave 0.69, ahead on
-two seeds and behind on seed 44 by 0.34 (42.18, 43.02 and 42.35 against 41.90,
-42.65 and 42.69), the ranges overlapping; MRound leads on nine, seven and two
-of the twelve tasks. The option closed 85 percent of the suite's lead at this
-scheme, where it closed 43 percent of the gap in mean perplexity. It also
+Here the suite's lead is 0.32 points where the default arms gave 0.91. It is
+there on every seed, by 0.07, 0.81 and 0.07 (41.97, 43.46 and 42.76 against
+41.90, 42.65 and 42.69), with the ranges overlapping, and MRound leads on eight,
+eight and six of the twelve tasks, one of seed 44's being level. The option
+closed 65 percent of the suite's lead at this scheme, where it closed 45 percent
+of the gap in mean perplexity. It also
 steadies the reference on the three tasks that decided the sign against the
 default arms: with it on, the reference's MMLU runs from 31.82 to 32.55
 percent, its BoolQ from 62.14 to 62.48, about its share of yes answers, and its
 RTE from 51.99 to 52.71, at or two documents below its majority class share.
-The swing left is MRound's own MMLU, 26.00 to 32.11, which on seed 42 alone
-moves the difference between the two means by 0.49 points against it. LAMBADA
-favors MRound at every seed, by 1.8 to 2.8 points, and so do its perplexity,
-24.9 to 27.8 against 30.7 to 36.4, and `acc_norm` (44.44 to 44.59 against 43.49
-to 43.91); OpenBookQA and MMLU favor the reference at every seed, and so does
-ARC Challenge, by one question in 1,172 on each. So against its own tuning at
-mixed 2.5 the reference matches MRound on the twelve task mean, while MRound
-keeps the measures nearest to perplexity.
+The swing left is MRound's own, on MMLU above all, 25.76 to 33.98, which on seed
+42 alone moves the difference between the two means by 0.51 points against it.
+LAMBADA favors MRound at every seed, by 1.77 to 3.01 points, and so do its
+perplexity, 23.75 to 29.16 against 30.72 to 36.45, `acc_norm` (44.09 to 44.69
+against 43.49 to 43.91), ARC Easy, PIQA and TruthfulQA MC2; OpenBookQA favors
+the reference at every seed. With two of the three leads under a tenth of a
+point, the reference at its own tuning comes close to matching MRound on the
+twelve task mean at mixed 2.5, while MRound keeps the measures nearest to
+perplexity. Until 2026-12-30 this table held September's checkpoints (rows 114
+to 116), 0.10 points ahead on the mean and behind on seed 44 by 0.34.
+
+**Zero shot tasks at 3 billion parameters**, on the table of MRound as it ships
+(rows 346 to 351, of rows 201 to 206), each MRound checkpoint against both of
+the reference's arms of its seed, in the form of the 2 bit tables:
+
+| task | original | MRound | the reference's default | MRound against it | per seed | the reference's SignRound v2 | MRound against it | per seed |
+|---|---|---|---|---|---|---|---|---|
+| mean of the twelve | 62.77 | 56.75 | 54.99 | +1.76 points | +0.82 to +2.46 | 56.43 | +0.32 points | +0.22 to +0.45 |
+| RTE | 81.95 | 75.57 | 70.52 | +5.05 | -8.66 to +13.72 | 77.26 | -1.68 | -6.14 to +5.05 |
+| LAMBADA | 66.23 | 62.18 | 58.22 | +3.96 | +3.82 to +4.11 | 60.16 | +2.02 | +0.64 to +3.32 |
+| ARC Challenge | 45.90 | 43.23 | 40.27 | +2.96 | +0.43 to +5.38 | 42.49 | +0.74 | -0.09 to +1.54 |
+| MMLU | 65.47 | 50.87 | 48.23 | +2.63 | +1.39 to +4.95 | 49.74 | +1.13 | +0.28 to +2.65 |
+| BoolQ | 80.12 | 72.50 | 69.99 | +2.51 | -2.60 to +5.17 | 68.12 | +4.37 | -0.58 to +6.97 |
+| Winogrande | 69.22 | 64.90 | 62.83 | +2.08 | -0.79 to +3.95 | 63.69 | +1.21 | -2.21 to +3.39 |
+| ARC Easy | 76.89 | 74.03 | 72.35 | +1.68 | +0.51 to +2.57 | 74.41 | -0.38 | -0.72 to -0.04 |
+| HellaSwag | 56.38 | 48.73 | 47.35 | +1.38 | +1.27 to +1.48 | 47.96 | +0.77 | +0.38 to +1.29 |
+| PIQA | 77.69 | 75.03 | 73.87 | +1.16 | +0.60 to +1.58 | 74.68 | +0.34 | +0.11 to +0.65 |
+| TruthfulQA MC1 | 41.86 | 34.76 | 35.41 | -0.65 | -1.22 to -0.37 | 36.39 | -1.63 | -2.69 to +0.12 |
+| TruthfulQA MC2 | 58.68 | 52.48 | 53.14 | -0.66 | -1.72 to +0.47 | 53.22 | -0.75 | -1.97 to +1.62 |
+| OpenBookQA | 32.80 | 26.73 | 27.73 | -1.00 | -2.40 to +0.20 | 29.07 | -2.33 | -3.40 to -1.40 |
+
+At this size the suite reads as the perplexity does. Against the default tuning
+MRound is ahead on every seed, by 2.46, 0.82 and 2.00 points (57.30, 55.92 and
+57.03 against 54.84, 55.10 and 55.03), the ranges apart, and it leads on ten,
+nine and seven of the twelve tasks, at every seed on LAMBADA, HellaSwag, PIQA,
+MMLU and both ARC tasks. Against the SignRound v2 tuning it is ahead on every
+seed as well, by 0.28, 0.45 and 0.22 points (against 57.03, 55.46 and 56.81),
+the ranges overlapping, and it leads on six, nine and six tasks, at every seed
+on LAMBADA, HellaSwag, PIQA and MMLU, while the reference leads at every seed on
+OpenBookQA and ARC Easy. The option closes 82 percent of the suite's lead, where
+it closes 71 percent of the gap in mean perplexity. `acc_norm` favors MRound
+against the default tuning at every seed (58.30 to 59.86 against 56.89 to 57.78)
+and against the SignRound v2 tuning on two seeds of three (against 58.85, 58.85
+and 59.28), and LAMBADA's own perplexity favors it against both at every seed
+(5.55 to 5.61 against 6.71 to 6.87 and 5.83 to 6.56; the original 4.46). RTE
+swings here too, by 18.1 points across MRound's three arms and 13.7 across the
+SignRound v2 arms, where no task but BoolQ spreads by more than 3.5 in any
+column. On the mean MRound loses 77 and 95 percent of what the two tunings lose
+to the original.
+
+**Zero shot tasks on SmolLM2-135M-Instruct**, its three tables at once, each
+against the reference's default tuning: the 4 bit row (row 322, of row 54) and
+the 2 bit one (row 388, of row 380), one seed a side,
+
+| task | original | reference, 4 bits | MRound, 4 bits | MRound against it | reference, 2 bits | MRound, 2 bits | MRound against it |
+|---|---|---|---|---|---|---|---|
+| mean of the twelve | 39.89 | 40.60 | 39.92 | -0.68 points | 36.18 | 34.72 | -1.46 points |
+| ARC Easy | 54.04 | 54.71 | 54.88 | +0.17 | 38.13 | 40.66 | +2.53 |
+| RTE | 51.62 | 54.15 | 49.82 | -4.33 | 50.90 | 53.07 | +2.17 |
+| PIQA | 66.76 | 64.31 | 65.72 | +1.41 | 57.18 | 58.32 | +1.14 |
+| MMLU | 22.96 | 22.87 | 23.00 | +0.13 | 22.97 | 22.98 | +0.01 |
+| OpenBookQA | 22.40 | 21.60 | 21.00 | -0.60 | 13.60 | 13.60 | 0.00 |
+| LAMBADA | 39.65 | 41.57 | 41.12 | -0.45 | 10.01 | 9.96 | -0.06 |
+| HellaSwag | 35.02 | 34.27 | 34.07 | -0.20 | 28.60 | 28.46 | -0.14 |
+| ARC Challenge | 25.94 | 26.02 | 26.19 | +0.17 | 19.88 | 18.17 | -1.71 |
+| Winogrande | 51.07 | 52.41 | 52.88 | +0.47 | 53.51 | 50.99 | -2.53 |
+| TruthfulQA MC2 | 41.79 | 41.16 | 42.20 | +1.04 | 49.37 | 46.53 | -2.83 |
+| TruthfulQA MC1 | 23.99 | 26.19 | 25.70 | -0.49 | 27.78 | 24.72 | -3.06 |
+| BoolQ | 43.39 | 47.92 | 42.42 | -5.50 | 62.17 | 49.17 | -13.00 |
+
+and the mixed 2.5 table's three pairs (rows 324 to 326, of rows 49 to 51):
+
+| task | original | reference | MRound | MRound against it | per seed |
+|---|---|---|---|---|---|
+| mean of the twelve | 39.89 | 37.24 | 37.36 | +0.12 points | -0.37 to +0.38 |
+| ARC Easy | 54.04 | 43.08 | 48.26 | +5.18 | +2.53 to +7.74 |
+| LAMBADA | 39.65 | 21.57 | 23.58 | +2.01 | +0.21 to +4.89 |
+| PIQA | 66.76 | 59.85 | 61.82 | +1.98 | +1.80 to +2.12 |
+| RTE | 51.62 | 51.50 | 53.19 | +1.68 | -1.08 to +6.14 |
+| ARC Challenge | 25.94 | 21.13 | 22.16 | +1.02 | +0.68 to +1.45 |
+| Winogrande | 51.07 | 51.75 | 52.49 | +0.74 | -0.47 to +1.66 |
+| MMLU | 22.96 | 23.02 | 22.94 | -0.08 | -0.25 to +0.01 |
+| HellaSwag | 35.02 | 30.68 | 30.57 | -0.11 | -0.41 to +0.37 |
+| TruthfulQA MC1 | 23.99 | 26.85 | 25.70 | -1.14 | -2.45 to -0.37 |
+| TruthfulQA MC2 | 41.79 | 45.61 | 44.13 | -1.48 | -2.23 to -0.45 |
+| OpenBookQA | 22.40 | 18.40 | 16.73 | -1.67 | -1.80 to -1.60 |
+| BoolQ | 43.39 | 53.47 | 46.81 | -6.66 | -17.80 to +1.68 |
+
+On this model the suite and the perplexity part company. The perplexity margins
+here, 14.59, 34.64 and 41.60 percent, are the largest of any model's in this
+document at each of the three widths, against the release its tables face, and
+the suite shows none of them: the reference is 0.68 points ahead at 4 bits and
+1.46 ahead at 2, and MRound is 0.12 ahead at mixed 2.5, by 0.35 and 0.38 points
+on seeds 42 and 43 and behind by 0.37 on seed 44, the ranges overlapping. MRound
+leads on six tasks of twelve at 4 bits and on each seed at mixed 2.5, and on
+four at 2 bits, with one level. The 2 bit figure is more than a tie: with the
+two sides' sampling errors taken as independent, it is 2.6 standard errors of
+the difference, 0.57 points, where the 4 bit one is 1.2.
+
+The model is small enough that most of the suite cannot see it. Unquantized it
+scores within three points of chance on MMLU, ARC Challenge and OpenBookQA, on
+four choices (22.96, 25.94 and 22.40 percent), and on Winogrande and RTE, on two
+(51.07 and 51.62), and on BoolQ it scores 43.39, below the 62.17 percent that
+answering yes to every question scores, so a damaged checkpoint can gain there:
+the reference's 2 bit arm scores exactly 62.17, 2,033 documents of 3,270. BoolQ
+is most of the reference's lead in both one seed rows, 5.50 points at 4 bits and
+13.00 at 2, which are 0.46 and 1.08 points of the mean, and it decides the one
+seed of the mixed table on which MRound is behind, by 17.80 points there. It is
+not all of it at 2 bits: the ten tasks other than BoolQ and RTE put MRound 0.17
+points ahead at 4 bits and 0.66 behind at 2.
+
+The measures nearest to perplexity follow it at mixed 2.5 and in part at 2 bits.
+At mixed 2.5 LAMBADA's accuracy favors MRound at every seed, its perplexity by a
+factor of 1.6 to 2.2 (91.50 to 125.76 against 188.26 to 200.52), and `acc_norm`
+too (39.05 to 39.20 against 37.63 to 38.49). At 2 bits LAMBADA's perplexity
+favors MRound by a factor of 1.7 (717.69 against 1,215.63; the original 25.50),
+while its accuracy is level (9.96 against 10.01 percent) and `acc_norm` favors
+the reference (35.10 against 35.38). At 4 bits they do not follow it: LAMBADA
+favors the reference, 41.57 percent against 41.12 and a perplexity of 26.20
+against 26.88, both arms above the original's 39.65 percent, while `acc_norm`
+favors MRound, 43.57 against 43.25 (the
+original 43.89). Why LAMBADA and wikitext2 disagree on that row has not been
+looked into.
+
+Until 2026-12-30 the 2 bit columns held MRound's checkpoint of its earlier rate
+and rounding (row 323, of row 35), 0.14 points ahead on the mean at 36.32, with
+15.18 percent on LAMBADA and a perplexity there of 402.93. The one that replaced
+it scores 2.76 percent better on wikitext2 and 1.60 points worse on the suite,
+one draw of each, which is how loosely the two measures are tied on this model
+at this width.
 
 One structural difference was reported here as one between the two allocators,
 and it is one between their gradients. Given the same three candidate widths and
@@ -1405,25 +1780,170 @@ worse one below.
 
 Every comparison above runs both sides at the reference's default recipe, 200
 optimization steps over 128 calibration samples. The reference also ships a
-stronger one, 1,000 steps over 512 samples. Both sides at both recipes, seed 42,
-mixed 2.5, Qwen2.5-0.5B-Instruct:
+stronger one, `auto-round-best`, 1,000 steps over 512 samples, and its
+documentation pairs that recipe with `enable_alg_ext` (see The bar) for 2 bit
+weights. The two together are the reference at its best at low widths, and they
+are measured here on Qwen2.5-0.5B-Instruct at mixed 2.5 and at 2 bits, three
+seeds each, with MRound at the same recipe (auto-round 0.15.0 on the Linux
+machine's CPU in float32; original 14.3248):
 
-| recipe | reference | MRound | MRound against it | ledger |
-|---|---|---|---|---|
-| 200 steps, 128 samples | 28.4685 | 22.9964 | -19.22 percent | row 43 |
-| 1,000 steps, 512 samples | 25.8199 | 22.3231 | -13.54 percent | row 48 |
+| scheme | seed | reference | MRound | MRound against it | ledger |
+|---|---|---|---|---|---|
+| mixed 2.5 | 42 | 23.6131 | 22.3231 | -5.46 percent | row 358 |
+| | 43 | 24.4815 | 21.8879 | -10.59 percent | row 360 |
+| | 44 | 23.9128 | 22.6026 | -5.48 percent | row 361 |
+| | **mean** | 24.0025 | **22.2712** | **-7.21 percent** | |
+| 2 bits | 42 | 37.5859 | 35.5005 | -5.55 percent | row 353 |
+| | 43 | 37.6276 | 37.0661 | -1.49 percent | row 362 |
+| | 44 | 34.3926 | 33.6753 | -2.09 percent | row 363 |
+| | **mean** | 36.5354 | **35.4140** | **-3.07 percent** | |
 
-The longer schedule helps the reference about three times as much as it helps
-MRound in relative terms, 9.30 percent against 2.93, and about four times as
-much in absolute perplexity, 2.65 points against 0.67, so the margin narrows
-from 19.22 to 13.54 percent. It does not close. MRound at its default still
-beats the reference at that recipe, by 10.94 percent. Neither run turned on the
-reference's `enable_alg_ext` (see The bar), which its documentation pairs with
-this recipe for 2 bit weights, so this is the reference's stronger recipe and
-not yet its best configuration. Each of the two has now been run alone at this
-seed: the recipe took the reference from 28.4685 to 25.8199, 9.30 percent, and
-the option at the default recipe to 26.3575, 7.42 percent (row 108, under Mixed
-precision). The two together have not been run.
+MRound is ahead on every seed at both points, more firmly at one than at the
+other. At mixed 2.5 the ranges stay apart: MRound's worst draw is 4.28 percent
+below the reference's best, 1.01 points of perplexity. At 2 bits they overlap,
+MRound's worst draw 7.77 percent above the reference's best, so that table
+supports the paired statement, that MRound's checkpoint scored better on each of
+three calibration draws, and not a separation. The means of the per seed ratios
+are 7.18 and 3.04 percent, and a 95 percent Student interval on those three
+points, quoted to show how little three points constrain, runs from 14.5 percent
+ahead to 0.2 behind at mixed 2.5 and from 8.5 ahead to 2.4 behind at 2 bits. The
+reference's three draws span 3.62 and 8.85 percent of their mean and MRound's
+3.21 and 9.57. Size is +2.39 and +2.63 percent, as at the default recipe.
+
+**What each of the two settings is worth**, one at a time and together, at seed
+42:
+
+| scheme | recipe | the option | reference | MRound | MRound against it | ledger |
+|---|---|---|---|---|---|---|
+| mixed 2.5 | 200 steps | off | 28.4685 | 23.4063 | -17.78 percent | row 216 |
+| | 200 steps | on | 26.3575 | 23.4063 | -11.20 percent | row 215 |
+| | 1,000 steps | off | 25.8199 | 22.3231 | -13.54 percent | rows 48, 359 |
+| | 1,000 steps | on | 23.6131 | 22.3231 | -5.46 percent | rows 352, 358 |
+| 2 bits | 200 steps | off | 57.0002 | 41.1546 | -27.80 percent | row 160 |
+| | 200 steps | on | 47.7076 | 41.1546 | -13.74 percent | row 159 |
+| | 1,000 steps | off | 44.8123 | 35.5005 | -20.78 percent | row 354 |
+| | 1,000 steps | on | 37.5859 | 35.5005 | -5.55 percent | row 353 |
+
+The reference gains from both, and from each about as much with the other on as
+without it: the option alone takes 7.42 percent off its perplexity at mixed 2.5
+and 16.30 at 2 bits, the recipe alone 9.30 and 21.38, and the two together 17.06
+and 34.06, close to the 16.03 and 34.20 that the single figures multiply out to.
+MRound runs its own SignRound v2 tuning in every row, so the recipe is the one
+setting it has left to gain from, and at this seed it gains 4.63 percent at
+mixed 2.5 and 13.74 at 2 bits. Over the three seeds, each side against its own
+arms at the default recipe with the option on, the recipe lowers the reference's
+mean by 6.52 percent at mixed 2.5 and MRound's by 1.29, and at 2 bits by 15.38
+and 9.77 (rows 215, 219 and 223, and rows 159, 161 and
+163), which is what narrows the margin from 12.13 percent to 7.21 at the one and
+from 9.10 to 3.07 at the other. Read across recipes, which is a statement about
+cost and not the bar, MRound at its default recipe is ahead of the reference's
+best configuration at mixed 2.5, by 6.00 percent on the means and on every seed,
+the first by 0.88 (22.5618 against 24.0025), and behind
+it at 2 bits, by 7.43 percent (39.2499 against 36.5354). For the record, the
+reference's six arms took 97,172 to 101,980 s on the Linux machine's CPU, the
+longest holding a 69 minute scheme search that the others read from cache, and
+MRound's 17,707 to 20,088 s on the Mac; two machines set no ratio.
+
+**Zero shot tasks at that configuration**, on the pairs of checkpoints of the
+first table, in the form of the tables above. At mixed 2.5 (rows 366, 368 and
+369):
+
+| task | original | reference | MRound | MRound against it | per seed |
+|---|---|---|---|---|---|
+| mean of the twelve | 48.42 | 42.73 | 42.61 | -0.11 points | -1.01 to +0.43 |
+| LAMBADA | 50.09 | 34.76 | 38.95 | +4.20 | +2.99 to +5.51 |
+| ARC Easy | 65.57 | 57.04 | 59.47 | +2.43 | +1.85 to +3.03 |
+| PIQA | 70.40 | 64.94 | 66.21 | +1.27 | 0.00 to +2.72 |
+| Winogrande | 55.80 | 54.20 | 54.56 | +0.37 | -0.32 to +1.58 |
+| TruthfulQA MC1 | 26.81 | 27.21 | 27.58 | +0.37 | -0.12 to +1.22 |
+| HellaSwag | 40.59 | 34.53 | 34.76 | +0.23 | +0.10 to +0.47 |
+| TruthfulQA MC2 | 41.82 | 42.71 | 42.75 | +0.04 | -0.89 to +0.61 |
+| ARC Challenge | 30.80 | 25.26 | 24.91 | -0.34 | -1.79 to +2.30 |
+| OpenBookQA | 24.00 | 20.87 | 20.20 | -0.67 | -2.20 to +1.60 |
+| MMLU | 45.84 | 31.83 | 30.90 | -0.93 | -8.03 to +4.97 |
+| RTE | 61.37 | 56.92 | 53.67 | -3.25 | -7.22 to +2.17 |
+| BoolQ | 67.89 | 62.46 | 57.39 | -5.07 | -10.21 to +0.64 |
+
+and at 2 bits (rows 356, 370 and 371):
+
+| task | original | reference | MRound | MRound against it | per seed |
+|---|---|---|---|---|---|
+| mean of the twelve | 48.42 | 39.16 | 39.27 | +0.11 points | +0.03 to +0.22 |
+| LAMBADA | 50.09 | 23.77 | 26.20 | +2.43 | +0.95 to +4.25 |
+| OpenBookQA | 24.00 | 17.47 | 18.47 | +1.00 | +0.60 to +1.40 |
+| BoolQ | 67.89 | 61.15 | 61.92 | +0.76 | -0.43 to +1.56 |
+| ARC Challenge | 30.80 | 22.18 | 22.72 | +0.54 | -0.43 to +1.79 |
+| HellaSwag | 40.59 | 31.40 | 31.76 | +0.36 | +0.24 to +0.48 |
+| PIQA | 70.40 | 61.59 | 61.79 | +0.20 | -0.71 to +1.90 |
+| ARC Easy | 65.57 | 51.67 | 51.70 | +0.03 | -0.17 to +0.25 |
+| TruthfulQA MC2 | 41.82 | 43.90 | 43.54 | -0.36 | -1.16 to +0.14 |
+| MMLU | 45.84 | 23.44 | 23.01 | -0.43 | -1.33 to +0.04 |
+| TruthfulQA MC1 | 26.81 | 27.42 | 26.72 | -0.69 | -2.20 to +0.86 |
+| Winogrande | 55.80 | 52.07 | 50.96 | -1.10 | -1.97 to +0.16 |
+| RTE | 61.37 | 53.91 | 52.47 | -1.44 | -3.25 to +0.36 |
+
+The suite calls both a tie. At mixed 2.5 the means are 42.51, 42.56 and 42.77
+for MRound against 43.51, 42.13 and 42.54, so it is behind on seed 42 by 1.01
+points and ahead on the other two by 0.43 and 0.23, and it leads on five, nine
+and seven of the twelve tasks. What puts the mean behind is the three tasks that
+decided its sign at the default recipe, on which one side's own seeds differ by
+more than the two sides do: MRound's BoolQ runs from 52.39 to 63.27 percent and
+the reference's MMLU from 26.88 to 35.15, where no other task spreads by more
+than 3.7 points on either side, and MRound's difference on MMLU goes from 8.03
+points behind to 4.97 ahead, on BoolQ from 0.64 ahead to 10.21 behind and on RTE
+from 7.22 behind to 2.17 ahead. The mean of the nine tasks without those three,
+a rule taken from the default recipe's table (Mixed precision, above) before
+these scores existed, puts MRound ahead on every seed, by 0.28, 1.44 and 0.91
+points. The measures nearest to perplexity follow it: LAMBADA's accuracy favors
+MRound at every seed, by 2.99 to 5.51 points, its perplexity does (24.42 to
+27.01 against 30.47 to 35.81) and `acc_norm` does (44.67 to 44.75 against 43.20
+to 44.57).
+
+At 2 bits the means are 39.69, 38.64 and 39.48 against 39.61, 38.62 and 39.26:
+MRound ahead on every seed, by less than a quarter of a point, on seven, eight
+and six tasks. LAMBADA's accuracy favors it at every seed, by 0.95 to 4.25
+points, and its perplexity does (71.24 to 79.96 against 94.70 to 124.96), while
+`acc_norm` does on two seeds of three (40.16, 40.08 and 40.55 against 40.47,
+39.80 and 39.68). So on the tasks the reference at its best matches MRound at
+both points, as its SignRound v2 tuning came close to doing at the default
+recipe (0.32 points behind at mixed 2.5 and 0.13 at 2 bits), while the
+perplexity keeps MRound ahead at both. Against the default tuning at the same
+recipe, one seed each, MRound leads
+the suite by 0.35 points at mixed 2.5 and by 1.08 at 2 bits (rows 367 and 357,
+of rows 359 and 354).
+
+**On the tasks at the two recipes**, with the option off: the pair at the
+stronger recipe (row 327, of row 48) beside
+the pair at the default one (row 381, of row 216), accuracy in percent, the
+differences taken before rounding:
+
+| task | original | reference, 200 steps | MRound, 200 steps | MRound against it | reference, 1,000 steps | MRound, 1,000 steps | MRound against it |
+|---|---|---|---|---|---|---|---|
+| mean of the twelve | 48.42 | 41.46 | 41.97 | +0.51 points | 42.15 | 42.51 | +0.35 points |
+| ARC Easy | 65.57 | 54.88 | 58.04 | +3.16 | 55.81 | 60.98 | +5.18 |
+| LAMBADA | 50.09 | 32.02 | 37.49 | +5.47 | 34.15 | 38.17 | +4.02 |
+| BoolQ | 67.89 | 51.68 | 63.98 | +12.29 | 59.33 | 63.27 | +3.94 |
+| PIQA | 70.40 | 64.64 | 66.32 | +1.69 | 65.02 | 66.00 | +0.98 |
+| Winogrande | 55.80 | 53.51 | 54.06 | +0.55 | 53.59 | 54.30 | +0.71 |
+| TruthfulQA MC2 | 41.82 | 43.12 | 43.49 | +0.37 | 42.04 | 42.12 | +0.08 |
+| TruthfulQA MC1 | 26.81 | 27.54 | 27.78 | +0.24 | 27.42 | 27.17 | -0.24 |
+| HellaSwag | 40.59 | 34.21 | 34.57 | +0.37 | 34.95 | 34.65 | -0.30 |
+| OpenBookQA | 24.00 | 22.00 | 18.40 | -3.60 | 20.40 | 19.20 | -1.20 |
+| ARC Challenge | 30.80 | 25.26 | 24.32 | -0.94 | 26.62 | 25.09 | -1.54 |
+| RTE | 61.37 | 54.51 | 49.46 | -5.05 | 54.15 | 51.99 | -2.17 |
+| MMLU | 45.84 | 34.17 | 25.76 | -8.41 | 32.35 | 27.13 | -5.22 |
+
+The suite moves as the perplexity does. The longer schedule raises the
+reference's mean by 0.69 points and MRound's by 0.53, so MRound's lead narrows
+from 0.51 points to 0.35, by a third, where the perplexity margin narrowed from
+17.78 to 13.54 percent. MRound at its default recipe is 0.18 points behind the
+reference at the stronger one (41.97 against 42.15), where the perplexity puts
+it 9.35 percent ahead. MMLU favors the reference by 8.41 and 5.22 points at the
+two recipes and BoolQ favors MRound by 12.29 and 3.94; at the
+default recipe this seed's reference arm scores the highest MMLU of its three
+seeds (Mixed precision, above). `acc_norm` and LAMBADA's own perplexity favor
+MRound at both recipes (44.69 and 44.69 against 42.81 and 43.49; 29.16 and 27.01
+against 44.84 and 35.66, the original 11.73).
 
 ## Which release of the reference
 
@@ -1431,13 +1951,12 @@ The reference's own version matters most at low widths, and at 4 bits it moves
 the result by about as much as the 4 bit margin itself, which is worth knowing
 before reading any of the above.
 
-Every three seed table here faces auto-round 0.15.0, one release throughout:
+Every three seed table above faces auto-round 0.15.0, one release throughout:
 the two mixed 2.5 tables since they were produced, the 2 bit table since
 2026-09-26, when its seed 42 and seed 44 arms were reproduced under 0.15.0
 (rows 88 and 89; seed 43 had been, row 33), and the two Qwen2.5-0.5B-Instruct
 tables against the reference's own SignRound v2 tuning since they were produced
-(rows 105 to 107 and 108 to 110).
-The 4 bit SmolLM2 comparison was
+(rows 105 to 107, and 215, 219 and 223). The 4 bit SmolLM2 comparison was
 rerun on 0.15.0 on the Linux machine's CPU, and the reference moved 0.12
 percent from its August result under 0.14.2 on the Mac's CPU (rows 9 and 54,
 both arms scored from the reference's dequantized export). The
@@ -1447,8 +1966,8 @@ reference's tunings, since they were produced (rows 124 to 129), and the 4 bit
 Qwen2.5-0.5B row since 2026-09-28 (row 95,
 replacing row 30), where the change of release and machine together moved the
 reference by 0.94 percent. The single seed rows that still face 0.14.2 are the
-2 bit SmolLM2 row (35) and the Apple GPU arms (82, 83, 85 and 86), 0.14.2
-being the release installed on the Mac.
+2 bit SmolLM2 row (380, against row 35's reference arm) and the Apple GPU arms
+(82, 83, 85 and 86), 0.14.2 being the release installed on the Mac.
 
 **A later release, auto-round 0.16.0, writes the same checkpoints.** It was
 published while the tables above were being completed. Seed 42's two 2 bit
@@ -1478,21 +1997,160 @@ to the bit, all 357,826,560 weights; scored against the MRound checkpoint of
 rows 159 and 160, they repeat those rows to the last digit (rows 193 and 194,
 2026-11-05), so the tables here are tables of 0.16.1 too at the point measured.
 
+**The release after it, auto-round 0.17.0, tunes on another loss and cannot
+write them.** It was published on 2026-11-26 and read against 0.16.1. Three of
+its changes compute something else on the path these comparisons take. Its
+block loss keeps the last position of each calibration sample, which 0.15.0,
+0.16.0 and 0.16.1 multiplied out of the loss, so every reference arm in the
+tables above tuned on a loss that left out one position in 2,048; MRound's
+block loss has always kept every position, as 0.14.2's did and 0.17.0's does
+again. Run side by side on SmolLM2-135M-Instruct at toy budgets in float32,
+0.16.1 with that one line removed writes 0.17.0's checkpoint byte for byte
+under the default tuning, so at those settings the last position is the whole
+difference there. Under the reference's own SignRound v2 tuning, 0.17.0 also
+compiles the block forward that the earlier releases ran eagerly. And its
+scheme search gives q, k and v one width, and gate and up one width, in every
+block: from the same per layer scores, at toy budgets, it put 102 layers at 2
+bits where 0.16.1 put 95. The calibration samples, the learning rate rule and
+the rounding code are unchanged.
+
+How far this moves the reference at the published settings has been measured on
+the 2 bit table's six arms, three seeds under each of the reference's tunings,
+and on seed 42's mixed 2.5 arm. Each was produced again under 0.17.0
+on the machine that made them, from the same calibration text, and scored
+against the MRound checkpoint its 0.15.0 twin was scored against:
+
+| scheme | the reference's tuning | seed | under 0.15.0 | under 0.17.0 | moved by | MRound | MRound against 0.17.0 | ledger |
+|---|---|---|---|---|---|---|---|---|
+| 2 bits | default | 42 | 57.0002 | 74.8621 | +31.34 percent | 41.1546 | -45.03 percent | rows 160, 364 |
+| | | 43 | 49.3534 | 63.4638 | +28.59 percent | 37.3463 | -41.15 percent | rows 162, 376 |
+| | | 44 | 63.1077 | 54.1520 | -14.19 percent | 39.2488 | -27.52 percent | rows 164, 377 |
+| | | **mean** | 56.4871 | 64.1593 | +13.58 percent | **39.2499** | **-38.82 percent** | |
+| | SignRound v2 | 42 | 47.7076 | 42.8506 | -10.18 percent | 41.1546 | -3.96 percent | rows 159, 365 |
+| | | 43 | 40.2103 | 40.6345 | +1.05 percent | 37.3463 | -8.09 percent | rows 161, 378 |
+| | | 44 | 41.6129 | 39.5014 | -5.07 percent | 39.2488 | -0.64 percent | rows 163, 379 |
+| | | **mean** | 43.1769 | 40.9955 | -5.05 percent | **39.2499** | **-4.26 percent** | |
+| mixed 2.5 | default | 42 | 28.4685 | 31.0726 | +9.15 percent | 23.4063 | -24.67 percent | rows 227, 372 |
+
+MRound is ahead of every one of them. Against the default tuning at 2 bits it
+leads by 38.82 percent on the means where it led 0.15.0's arms by 30.52, and the
+ranges stand apart, MRound's worst seed 24.00 percent below the reference's
+best. Against the SignRound v2 one it leads by 4.26 percent where it led by
+9.10, and that lead is the thinner claim: seed 44's is 0.64 percent, the ranges
+overlap, MRound's worst seed 4.19 percent above the reference's best, and a 95
+percent Student interval on the three ratios runs from 13.5 percent ahead to 5.0
+behind.
+
+What the release does to the reference is a draw at each seed. Under the default
+tuning two seeds came out 31.34 and 28.59 percent worse and the third 14.19
+better, 13.58 percent worse on the means; under the SignRound v2 one two came
+out 10.18 and 5.07 percent better and the third 1.05 worse, 5.05 percent better
+on the means. With the option on, the reference's three seeds span 8.17 percent
+of their mean, where 0.15.0's span 17.36, and with it off 32.28, where 0.15.0's
+span 24.35. At mixed 2.5 the one arm is 9.15 percent worse, the highest
+perplexity the reference has in the ledger on this model at that scheme. All
+seven runs did what they were asked: every block tuned, and each export holds
+the widths it claims. Read against 0.16.1's log of the same arm at seed 42,
+block by block and on one scale, the default run at 2 bits
+follows it for two blocks, parts from
+it at the third and ends with losses 4.5 percent higher on average, where under
+the SignRound v2 tuning the two logs stay within 2.2 percent of each other at
+every block. The mixed arm has another plan as well as another loss: 0.17.0's
+allocator gives the projections a runtime fuses, the query, key and value ones
+and the gate and up ones, one width by default, which moved 24 of the 168 layers
+and left 64 of them at 2 bits, where every arm of an earlier release here has
+58.
+
+On the task suite MRound is ahead of all seven arms on the mean of the twelve
+(rows 373 to 375 and 389 to 392). Against the default ones at 2 bits it leads by
+1.23, 2.18 and 1.74 points, 1.72 on the mean (38.67 against 36.95), the ranges
+apart; against the SignRound v2 ones by 0.45, 0.42 and 0.11, 0.33 on the mean
+(against 38.34), the ranges overlapping; and at mixed 2.5 by 0.87 (41.97 against
+41.10). Against the 0.15.0 arms those leads are 1.70, 0.13 and 0.51. The suite
+does not follow what the release did to the perplexity: the reference's default
+arms at 2 bits, 31.34 and 28.59 percent worse and 14.19 better, moved by 0.13,
+-0.33 and 0.13 points, and its SignRound v2 arms by -1.17, 0.80 and -0.20.
+
+So what the 2 bit tables above claim on Qwen2.5-0.5B-Instruct holds against
+0.17.0 as well, on the means and on every seed, by more against the default
+tuning and by less against the SignRound v2 one. The other tables are of 0.15.0,
+and of 0.16.0 and 0.16.1 at the points measured, and have not been measured
+under 0.17.0.
+
+**The version of torch moves it as much.** auto-round leaves torch to whoever
+installs it, and every reference arm above whose torch is recorded ran on
+2.13.0. The 2 bit table's six arms on Qwen2.5-0.5B-Instruct were made again on
+2.16.0, the newest release since 2026-12-17, under auto-round 0.15.0, on the
+machine that made them, from the same calibration text and with torch the one
+thing moved that computes a number, and scored against the same MRound
+checkpoints. Seed 42's default arm came first, made for its time, and its
+perplexity is what asked for the other five. How they would be read was written
+down before they ran: the tables stay on the torch they name, the three seeds go
+beside them for both tunings, and what this document claims at 2 bits stays only
+as far as both releases of torch bear it out.
+
+| scheme | the reference's tuning | seed | on 2.13.0 | on 2.16.0 | moved by | MRound | MRound against 2.16.0 | ledger |
+|---|---|---|---|---|---|---|---|---|
+| 2 bits | default | 42 | 57.0002 | 48.5594 | -14.81 percent | 41.1546 | -15.25 percent | rows 160, 387 |
+| | | 43 | 49.3534 | 48.6569 | -1.41 percent | 37.3463 | -23.25 percent | rows 162, 393 |
+| | | 44 | 63.1077 | 51.4288 | -18.51 percent | 39.2488 | -23.68 percent | rows 164, 394 |
+| | | **mean** | 56.4871 | 49.5484 | -12.28 percent | **39.2499** | **-20.78 percent** | |
+| | SignRound v2 | 42 | 47.7076 | 43.2115 | -9.42 percent | 41.1546 | -4.76 percent | rows 159, 395 |
+| | | 43 | 40.2103 | 48.5075 | +20.63 percent | 37.3463 | -23.01 percent | rows 161, 396 |
+| | | 44 | 41.6129 | 46.6554 | +12.12 percent | 39.2488 | -15.88 percent | rows 163, 397 |
+| | | **mean** | 43.1769 | 46.1248 | +6.83 percent | **39.2499** | **-14.91 percent** | |
+
+They do. MRound is ahead on every seed of both tunings on 2.16.0, as it is on
+2.13.0. On 2.16.0 the ranges are apart for both, its worst seed 15.25 percent
+below the best of the default tuning's and 4.76 below the best of the SignRound
+v2 one's. What does not carry over is the size of the lead. Against the default
+tuning it is 20.78 percent on the means where 2.13.0's arms give 30.52, and
+against the SignRound v2 one 14.91 where they give 9.10; the 95 percent Student
+intervals on the three ratios run from 32.5 percent ahead to 8.9 ahead and from
+37.4 ahead to 8.3 behind. Nor does the distance between the reference's own two
+tunings: the option takes 6.91 percent off its mean perplexity on 2.16.0 and
+23.56 on 2.13.0, so it closes 33 percent of the gap to MRound on the one and 77
+on the other.
+
+The moves have no direction. Four arms came out better, by 1.41 to 18.51
+percent, and two worse, by 12.12 and 20.63, and in the weights they look like
+draws as well: each pair of checkpoints sits 0.34 apart under the default tuning
+and 0.30 under the other (the mean relative disagreement of
+`scripts/compare_checkpoints.py`), where two seeds on 2.16.0 sit 0.32 and 0.29
+apart. At toy budgets each release of torch repeats its own checkpoint to the
+bit, and the two part inside the first block. The task suite has not been run on
+the arms made on 2.16.0.
+
+With auto-round 0.17.0's above, the reference has nine arms under each of its
+tunings at this point, three seeds in each of three environments, and MRound's
+three checkpoints are ahead in all eighteen pairs. The reference's means of
+three seeds run from 49.55 to 64.16 under the default tuning and from 41.00 to
+46.12 under the SignRound v2 one, so MRound's lead runs from 20.78 to 38.82
+percent and from 4.26 to 14.91, and no one of those figures is the lead at 2
+bits. MRound's own checkpoints come from one environment, MLX 0.32.0 on one Mac,
+and its side moves with its framework too: at a toy budget on MLX's CPU backend,
+0.33.0 writes another checkpoint than 0.32.0, each release the same one twice.
+What that is worth here has not been measured.
+
 **How much the release is worth depends on the width, and at 2 bits it is not
 small.** At mixed 2.5 the release has been measured as worth about three
 percent in either direction, on two seeds. At 2 bits the three seeds now
 measured under both releases moved by 2.30 percent one way (58.3402 to
 57.0002), 0.22 percent (49.4642 to 49.3534) and 25.35 percent the other way
-(50.3438 to 63.1077, seed 44, rows 37 and 89). Until 2026-09-26 this document
-quoted the 0.22 as what the release is worth at 2 bits; it was one draw. The
-reading that fits all of it is the one the checkpoint comparisons give above:
-a change of release, like a change of seed or of device, produces a different
+(50.3438 to 63.1077, seed 44, rows 37 and 89). Between 0.15.0 and 0.17.0 the
+same three moved by 31.34 and 28.59 percent one way and 14.19 the other, and
+between torch 2.13.0 and 2.16.0 by 14.81, 1.41 and 18.51 (both above). Until
+2026-09-26 this document quoted the 0.22 as what the release is worth at 2 bits;
+it was one draw. The reading that fits all of it is the one the checkpoint
+comparisons give above: a change of release, of auto-round or of torch, like a
+change of seed or of device, produces a different
 reference checkpoint, and at 2 bits the perplexity of a different checkpoint
-can sit a quarter away. At its default tuning the reference's own three seeds
-under one release span 24.35 percent of their mean at 2 bits on
+can sit a quarter away or more. At its default tuning the reference's own three
+seeds under one release span 24.35 percent of their mean at 2 bits on
 Qwen2.5-0.5B-Instruct (9.92 at 1.5 billion and 2.24 at 3 billion), against 2.5
-percent at mixed 2.5, which is why this document quotes the per seed ratios and
-their range beside the ratio of the means at 2 bits.
+percent at mixed 2.5; at 0.5 billion it is 5.79 on torch 2.16.0 and 32.28 under
+0.17.0, so the span is a draw too. That is why this document quotes the per seed
+ratios and their range beside the ratio of the means at 2 bits.
 
 ## Nineteen model families at the defaults
 
@@ -1568,28 +2226,34 @@ this table from the ledger, and a test holds this copy to it.
 ## What these numbers do not show
 
 Against the reference they are five models, of seven billion parameters at most,
-on one evaluation corpus, scored by perplexity, and thirteen comparisons of them
-by a zero shot task suite as well (the 4 bit table, the mixed 2.5 tables against
-each of the reference's two tunings, the 2 bit ones against each, on MRound's
-current checkpoints and on those of its earlier rate, the 8 and 3 bit rows
-against round-to-nearest and against the reference, and the 4 bit row against
-GPTQ and against AWQ, all on Qwen2.5-0.5B-Instruct); the nineteen families of
-the section above are set against round-to-nearest alone, on one seed each.
-Against methods other than the one MRound implements there is that one point, on
-one seed, so nothing here places the method among others at any other width or
-size; the other tables have not been through the suite yet, and on the nine
-against the reference that have, the suite confirms the perplexity lead clearly
-only at 2 bits against the reference's default tuning and at 3 bits on one seed
-a side: against its own SignRound v2 tuning MRound is 0.13 points ahead there on
-its current checkpoints, behind on two seeds of three (0.49 on those of its
-earlier rate, on every seed), and 0.10 at mixed 2.5. Outside six tables every
-reference arm ran AutoRound's default tuning, without the option that turns on
-its own SignRound v2 tuning (The bar). On the six tables measured both ways the
-margin with that option on is, at 2 bits and MRound's current rate, 9.10, 6.38,
-3.43 and 2.05 percent from 0.5 to 7 billion parameters, MRound ahead on every
-seed and the ranges apart only at 1.5 billion, where it is 30.52, 17.21, 15.42
-and 1.96 with the option off; 12.88 percent at mixed 2.5 on
-Qwen2.5-0.5B-Instruct, the ranges still apart, where it is 20.68; and at mixed
+on one evaluation corpus, scored by perplexity, and thirty one comparisons of
+them by a zero shot task suite as well, on the four models up to three billion
+parameters (What is measured, and how, lists them). Every other table rests on
+perplexity alone, the 7 billion ones among them: in float32, as the suite scores
+it, that model is about 30 GB of weights, more than the 32 GB Mac that runs the
+suite can hold beside its batches. The nineteen families of the section above
+are set against round-to-nearest alone, on one seed each. Against methods other
+than the one MRound implements there is that one point, on one seed, so nothing
+here places the method among others at any other width or size. On the twenty
+seven comparisons against the reference, the suite confirms the perplexity lead
+clearly at 2 bits against the reference's default tuning at every size from 0.5
+to 3 billion parameters, at 3 bits on Qwen2.5-0.5B-Instruct and at mixed 2.5 on
+Qwen2.5-3B-Instruct, each on every seed with the ranges apart, and equivocally
+at mixed 2.5 on Qwen2.5-0.5B-Instruct; against its own SignRound v2 tuning
+MRound is ahead on the mean of all five tables at the default recipe, by 0.13 to
+1.40 points, with the ranges overlapping in all five, and level at both points
+at the stronger one, 0.11 points behind and 0.11 ahead; at 4 bits on Qwen2.5 the
+suite calls ties at every size, as the perplexity does; and on
+SmolLM2-135M-Instruct it does not show the perplexity margins at any width and
+favors the reference by 1.46 points at 2 bits, that
+model scoring near chance on most of the suite. Outside eight
+tables every reference arm ran AutoRound's default tuning, without the option
+that turns on its own SignRound v2 tuning (The bar). On the six measured
+both ways the margin with that option on is, at 2 bits and MRound's current
+rate, 9.10, 6.38, 3.43 and 2.05 percent from 0.5 to 7 billion parameters, MRound
+ahead on every seed and the ranges apart only at 1.5 billion, where it is 30.52,
+17.21, 15.42 and 1.96 with the option off; 12.13 percent at mixed 2.5 on
+Qwen2.5-0.5B-Instruct, the ranges still apart, where it is 20.00; and at mixed
 2.5 on Qwen2.5-3B-Instruct, as MRound ships, 2.02 percent on every seed with the
 ranges overlapping, where it is 6.71 with the option off; before MRound's
 default took the reference's gradients at that size it was 3.46 percent behind
@@ -1599,30 +2263,43 @@ under a different operating system release from their default twins, and arms
 produced again on the new system came out the same checkpoints to the bit (both
 tunings of one seed on the CPU, rows 117 and 118, and a default arm on the
 integrated GPU, row 123); the 3 and 7 billion pairs were produced on one system.
-The other margins have not been measured against it. No arm has paired the
-option with the reference's stronger recipe, which its documentation recommends
-at 2 bits, so no margin here says how MRound compares with the reference's best
-configuration at low widths. The largest model measured is Qwen2.5-7B, against
-the reference at 2 bits only: MRound is 1.96 percent ahead of the reference's
-default tuning there and 2.05 ahead of its own SignRound v2 tuning, on every
-seed with the ranges overlapping; at 4 bits every row from 1.5 to 7 billion is a
-tie: MRound 0.57 percent ahead on the means of three seeds a side at 1.5
-billion, inside the reference's own spread over them (rows 245, 250 and 251),
-and the reference 0.54 and 0.25 percent ahead at 3 and 7 billion on one seed a
-side (rows 246 and 247); and against the method MRound implements the 2 bit lead
-shrinks as the model grows, so nothing here should be read as a claim about
-larger models, or as MRound leading at 4 bits above half a billion parameters,
-or about 3 bits on any model but Qwen2.5-0.5B-Instruct, or about mixed precision
-above three. MRound's default chooses its mixed precision scoring gradients by
-size, and the threshold, 2.5 billion weights in the scored layers, lies between
-the two models measured on either side of it, 0.36 and 2.77 billion, with
-nothing measured between them. At 1.5 billion MRound's block loop once used four
-fifths of the Mac it ran on at the standard recipe; the current tree's 2 bit
-runs peak at 10.93, 14.14 and 20.07 GB from 0.5 to 3 billion parameters (rows
-159, 165 and 151) and at 28.84 GB at 7 billion with every step in four pieces
-(rows 171 and 173), as its 4 bit run did, which took 57,008 s (row 232), on a 32
-GB Mac, and a 3B mixed 2.5 run peaked at 23.95 GB in its scoring pass in a two
-step memory probe, which is not a ledger row.
+The other margins have not been measured against it. The reference's best
+configuration at low widths, the option together with its stronger recipe, has
+been met on one model, Qwen2.5-0.5B-Instruct: MRound at the same recipe is 7.21
+percent ahead of it at mixed 2.5, the ranges apart, and 3.07 percent at 2 bits,
+the ranges overlapping, on every seed of both. That 2 bit margin is a third of
+what it is at the default recipe, and on a larger model no margin here says how
+MRound compares with that configuration. Only one of these tables has been
+measured again under auto-round 0.17.0, the release a reader installs since
+2026-11-26: Qwen2.5-0.5B-Instruct's at 2 bits, where MRound is 38.82 percent
+ahead of the default tuning and 4.26 ahead of the SignRound v2 one, on every
+seed of both, with 30.52 and 9.10 against 0.15.0. The same table alone has been
+measured on another torch than 2.13.0, which every other reference arm whose
+torch is recorded ran on: on 2.16.0 the two leads are 20.78 and 14.91 percent,
+on every seed of both (Which release of the reference). At this width and size
+MRound is ahead in every environment tried, by an amount that moves with each,
+and what the environment is worth on the larger models is not measured. The
+largest model measured is Qwen2.5-7B, against the reference at 2 bits only:
+MRound is 1.96 percent ahead of the reference's default tuning there and 2.05
+ahead of its own SignRound v2 tuning, on every seed with the ranges overlapping;
+at 4 bits every row from 1.5 to 7 billion is a tie: MRound 0.57 percent ahead on
+the means of three seeds a side at 1.5 billion, inside the reference's own
+spread over them (rows 245, 250 and 251), and the reference 0.54 and 0.25
+percent ahead at 3 and 7 billion on
+one seed a side (rows 246 and 247); and against the method MRound implements the
+2 bit lead shrinks as the model grows, so nothing here should be read as a claim
+about larger models, or as MRound leading at 4 bits above half a billion
+parameters, or about 3 bits on any model but Qwen2.5-0.5B-Instruct, or about
+mixed precision above three. MRound's default chooses its mixed precision
+scoring gradients by size, and the threshold, 2.5 billion weights in the scored
+layers, lies between the two models measured on either side of it, 0.36 and 2.77
+billion, with nothing measured between them. At 1.5 billion MRound's block loop
+once used four fifths of the Mac it ran on at the standard recipe; the current
+tree's 2 bit runs peak at 10.93, 14.14 and 20.07 GB from 0.5 to 3 billion
+parameters (rows 159, 165 and 151) and at 28.84 GB at 7 billion with every step
+in four pieces (rows 171 and 173), as its 4 bit run did, which took 57,008 s
+(row 232), on a 32 GB Mac, and a 3B mixed 2.5 run peaked at 23.95 GB in its
+scoring pass in a two step memory probe, which is not a ledger row.
 
 Cost is not reported as a ratio in any table, as above: every comparison in
 the tables crosses a device or a machine, and the pairs that share one GPU are
@@ -1630,7 +2307,12 @@ single seeds, stated there with what qualifies them.
 
 Perplexity is a proxy. It is the standard one in this literature and it is what
 makes these results comparable to published work, but a model that scores well
-on it can still be worse in ways a user notices.
+on it can still be worse in ways a user notices. At 4 bits on
+SmolLM2-135M-Instruct, where wikitext2 puts MRound 14.59 percent ahead,
+LAMBADA's own perplexity puts the reference 2.58 percent ahead and the task
+suite puts it 0.68 points ahead on the mean; at 2 bits on the same model
+wikitext2 puts MRound 34.64 percent ahead and the suite puts the reference 1.46
+points ahead.
 
 ## Reproducing any of this
 

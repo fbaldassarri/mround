@@ -1,0 +1,25 @@
+{
+  "about": "Weights of each model of the ledger: those in the linears of its blocks, which a head to head quantizes on both sides, and all the others, which both keep dense at 16 bits. With a scheme they give the reference's packed size: bits / 8 bytes a block weight, 2 + bits / 8 bytes a group, and 2 bytes for each of the others.",
+  "models": {
+    "Qwen/Qwen2.5-0.5B-Instruct": {
+      "block_weights": 357826560,
+      "other_weights": 136206208
+    },
+    "Qwen/Qwen2.5-1.5B-Instruct": {
+      "block_weights": 1310195712,
+      "other_weights": 233518592
+    },
+    "Qwen/Qwen2.5-3B-Instruct": {
+      "block_weights": 2774532096,
+      "other_weights": 311406592
+    },
+    "Qwen/Qwen2.5-7B-Instruct": {
+      "block_weights": 6525288448,
+      "other_weights": 1090328064
+    },
+    "mlx-community/SmolLM2-135M-Instruct": {
+      "block_weights": 106168320,
+      "other_weights": 28346688
+    }
+  }
+}

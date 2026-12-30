@@ -508,20 +508,17 @@ def discover_blocks(model: nn.Module, *, expected: int | None = None) -> list[Bl
 
 
 def _arrays_in(mx: Any, value: Any) -> Iterator[Any]:
-    """Walk a captured argument, yielding the MLX arrays inside it.
+    """The MLX arrays inside a captured argument, in the order they appear.
 
     Block arguments are arrays, ``None``, or shallow containers of those: a
-    cache is a list, and some architectures pass a small dictionary. Anything
-    deeper than that is not something this code should be evaluating anyway.
+    cache is a list, and some architectures pass a small dictionary. MLX's own
+    ``tree_flatten`` takes lists, tuples and dictionaries apart down to their
+    leaves, the way MLX itself walks a module's parameters, and the arrays among
+    those leaves are what is kept; ``None`` and any other leaf are passed over.
     """
-    if isinstance(value, mx.array):
-        yield value
-    elif isinstance(value, list | tuple):
-        for item in value:
-            yield from _arrays_in(mx, item)
-    elif isinstance(value, dict):
-        for item in value.values():
-            yield from _arrays_in(mx, item)
+    from mlx.utils import tree_flatten  # noqa: PLC0415
+
+    return (leaf for _, leaf in tree_flatten(value) if isinstance(leaf, mx.array))
 
 
 def _hidden_state(mx: Any, value: Any, *, what: str) -> Any:

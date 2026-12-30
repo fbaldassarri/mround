@@ -18,6 +18,7 @@ import pkgutil
 import platform
 import re
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -33,6 +34,7 @@ REPO_ROOT = PACKAGE_ROOT.parent
 # whose other directories are other distributions', so a walk over this
 # repository's authored directories finds the package alone there.
 IN_A_CHECKOUT = (REPO_ROOT / "pyproject.toml").is_file()
+WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 
 
 def _module_names() -> list[str]:
@@ -544,6 +546,62 @@ class TestHostCheck:
         verdict = next(c for c in _doctor_report()["checks"] if c["name"] == "apple silicon")
         assert verdict["ok"] is False
         assert "macOS 26 or later" in verdict["detail"]
+
+
+@pytest.mark.skipif(not WORKFLOW.is_file(), reason="the workflow is not in this tree")
+class TestContinuousIntegration:
+    """The workflow tests what MRound supports, and its type check can read the tree.
+
+    It failed on GitHub for four releases, 0.1.0a4 to 0.1.0a7, before anyone
+    looked: the type check met a package it had not been told of, and by the
+    last of them GitHub had retired a macOS image the workflow still named
+    (MEMORY.md, 2026-12-27). Both can be read here without running it.
+    """
+
+    def test_its_macos_images_are_ones_mround_supports(self) -> None:
+        from mround.pipeline.loader import MACOS_FLOOR  # noqa: PLC0415
+
+        text = WORKFLOW.read_text(encoding="utf-8")
+        images = [int(version) for version in re.findall(r"\bmacos-(\d+)", text)]
+        assert images
+        assert min(images) >= MACOS_FLOOR
+
+    def test_its_type_check_knows_every_package_it_meets(self) -> None:
+        # The job installs a few packages by name and mypy is told to leave
+        # others untyped. A third kind is an import it cannot find, which a
+        # machine that has the package installed never shows.
+        text = WORKFLOW.read_text(encoding="utf-8")
+        command = re.search(r"run: mypy (.+)", text)
+        install = re.search(r'pip install ("mypy==.+)', text)
+        assert command is not None
+        assert install is not None
+        installed = {word.strip('"').partition("==")[0] for word in install[1].split()}
+        assert {"mypy", "numpy", "pytest"} <= installed
+
+        settings = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+        untyped: set[str] = set()
+        for override in settings["tool"]["mypy"]["overrides"]:
+            listed = override["module"]
+            patterns = [listed] if isinstance(listed, str) else listed
+            untyped |= {pattern.partition(".")[0] for pattern in patterns}
+
+        directories = command[1].split()
+        files = [path for name in directories for path in sorted((REPO_ROOT / name).rglob("*.py"))]
+        own = {path.stem for path in files} | {Path(name).name for name in directories}
+        unknown: dict[str, str] = {}
+        for path in files:
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if isinstance(node, ast.Import):
+                    names = [alias.name for alias in node.names]
+                elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                    names = [node.module]
+                else:
+                    continue
+                for package in {name.partition(".")[0] for name in names}:
+                    if package not in sys.stdlib_module_names | own | installed | untyped:
+                        unknown[package] = str(path.relative_to(REPO_ROOT))
+        assert files
+        assert unknown == {}
 
 
 class TestCLI:

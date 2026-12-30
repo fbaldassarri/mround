@@ -1,6 +1,6 @@
 # MRound Technical Documentation
 
-**Version: 0.1.0a7. Last updated: 2026-12-06.**
+**Version: 0.1.0a8. Last updated: 2026-12-30.**
 
 This document specifies what MRound does and how it is built. It is the
 authoritative technical reference; where it disagrees with a comment in the
@@ -442,7 +442,7 @@ mround/
 │   ├── blocks.py          block discovery, activation capture
 │   ├── calibration.py     dataset handling, batching
 │   ├── scoring.py         whole-model DeltaLoss, gradients by model size
-│   ├── device.py          peak and device memory as the array framework reports them
+│   ├── device.py          memory as the framework reports it, and a limit on its cache
 │   ├── recurrences.py     a differentiable gated delta rule, for kernels with no gradient
 │   └── runner.py          orchestration, memory discipline
 ├── formats/
@@ -708,7 +708,7 @@ widths get the larger constant at a budget of 1000 steps or more, the
 reference's higher quality recipe, where they explore more of that range; at
 the standard 200 steps every width starts at `lr = 0.005`. This is the
 reference's rule (`auto_round/algorithms/quantization/sign_round/config.py`,
-the same from 0.14.2 to 0.16.1), and MRound's since 2026-10-31 (MEMORY.md
+the same from 0.14.2 to 0.17.0), and MRound's since 2026-10-31 (MEMORY.md
 D-052).
 
 Decay is linear from `lr` to exactly zero over the budget, stepped once per
@@ -757,12 +757,16 @@ divergence in this rule remains, deliberate and recorded: in a mixed precision
 run the block loop resolves `b` from the run's base `bits`, once per block,
 rather than per layer from the width the planner assigned; every published mixed
 run but rows 47 and 187 to 192 was produced that way, and D-043 keeps it by
-measurement: the per layer reading, available as `per_layer_recipe=True`, scored
-0.75 percent worse at seed 42 (row 47). At the standard 200 steps the two
+measurement. At the standard 200 steps the two
 readings now give every layer the same rate and differ only in the outlier rule,
 and measured that way, at mixed 2.5 bits on Qwen2.5-3B-Instruct, the per layer
-reading scored 0.43 to 2.23 percent worse on each of three seeds (rows 187 to
-192 against rows 181 to 186).
+reading, available as `per_layer_recipe=True`, scored 0.43 to 2.23 percent worse
+on each of three seeds (rows 187 to 192 against rows 181 to 186). The first
+measurement of it, on Qwen2.5-0.5B-Instruct at seed 42 and at the earlier rate,
+does not say the same: it read 0.75 percent worse because row 43, which it was
+set beside, was tuned before the rounding correction of 2026-09-17 and row 47
+after it, and beside the default reading with that correction (row 216) it is
+1.02 percent better.
 
 Default step budget: 200 iterations per block, batch size 8, sequence length
 2048, 128 calibration samples; group size 64 by default, in `QuantScheme`,
@@ -774,7 +778,7 @@ fails, so 128 leaves most of SmolLM2 dense).
 The reference's own higher-quality recipe, 1000 iterations over 512 samples,
 has been measured on both sides at mixed 2.5 on Qwen2.5-0.5B (ledger row 48):
 MRound 22.3231 against the reference's 25.8199, a margin that narrows from
-19.22 to 13.54 percent and holds, while MEMORY.md D-028 records that five
+17.78 to 13.54 percent and holds, while MEMORY.md D-028 records that five
 times the steps on a fixed small corpus is harmful.
 
 ### 5.5 Outlier-suppressed loss
@@ -1251,7 +1255,9 @@ hardware.
 
 **Quality benchmarks.** Perplexity and zero-shot task accuracy
 (`eval/zeroshot.py`, MEMORY.md D-049) on real models. Too slow for continuous
-integration; scored by hand on Apple hardware, with reference arms produced
+integration; scored by hand on Apple hardware, a suite with MLX keeping about 4
+GB of the memory it frees, since its batches keep changing width (`CACHE_LIMIT`;
+MEMORY.md, 2026-12-27), with reference arms produced
 there or on the Linux reference machine, and every run that produces a
 quotable number appends one line to `benchmarks/ledger.jsonl` the day it is
 produced (MEMORY.md D-029), citing a hashed environment manifest (D-038).

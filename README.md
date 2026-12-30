@@ -43,13 +43,15 @@ unified memory and a Metal GPU.
 Requires macOS 26 or later on Apple Silicon, Python 3.11 or later, and MLX
 0.32 or later. Intel Macs are not supported, and on an older macOS both
 `mround doctor` and the loader refuse with the version they found: every
-measurement here was made on 26 or later.
+measurement here was made on 26 or later, with MLX 0.32.0 and `mlx-lm` 0.31.3.
+An install takes the newest of both, 0.33.0 and 0.32.2 on 2026-12-30, on which
+the test suite passes and nothing here has been measured.
 
 Each release carries a wheel, so installing needs no clone:
 
 ```bash
 conda create -n mround python=3.11 && conda activate mround
-pip install "mround[models] @ https://github.com/fbaldassarri/mround/releases/download/0.1.0a7/mround-0.1.0a7-py3-none-any.whl"
+pip install "mround[models] @ https://github.com/fbaldassarri/mround/releases/download/0.1.0a8/mround-0.1.0a8-py3-none-any.whl"
 ```
 
 To read the source, run the test suite or change something, install from a
@@ -148,8 +150,10 @@ Qwen2.5-0.5B-Instruct, within 0.24 points on each of ten tasks (RESULTS.md).
 | uniform 2 bit, the reference's own SignRound v2 tuning on | Qwen2.5-1.5B-Instruct | 21.7997 | 20.4080 | **-6.38 percent** |
 | uniform 2 bit, the reference's own SignRound v2 tuning on | Qwen2.5-3B-Instruct | 17.4211 | 16.8239 | -3.43 percent |
 | uniform 2 bit, the reference's own SignRound v2 tuning on | Qwen2.5-7B-Instruct | 13.3598 | 13.0865 | -2.05 percent |
-| mixed 2.5 bit | Qwen2.5-0.5B-Instruct | 28.2033 | 22.3707 | **-20.68 percent** |
-| mixed 2.5 bit, the reference's own SignRound v2 tuning on | Qwen2.5-0.5B-Instruct | 25.6777 | 22.3707 | **-12.88 percent** |
+| uniform 2 bit, that tuning on and both at the reference's stronger recipe | Qwen2.5-0.5B-Instruct | 36.5354 | 35.4140 | -3.07 percent |
+| mixed 2.5 bit | Qwen2.5-0.5B-Instruct | 28.2033 | 22.5618 | **-20.00 percent** |
+| mixed 2.5 bit, the reference's own SignRound v2 tuning on | Qwen2.5-0.5B-Instruct | 25.6777 | 22.5618 | **-12.13 percent** |
+| mixed 2.5 bit, that tuning on and both at the reference's stronger recipe | Qwen2.5-0.5B-Instruct | 24.0025 | 22.2712 | **-7.21 percent** |
 | mixed 2.5 bit | SmolLM2-135M-Instruct | 52.0300 | 30.3866 | **-41.60 percent** |
 | mixed 2.5 bit | Qwen2.5-3B-Instruct | 11.9737 | 11.1699 | **-6.71 percent** |
 | mixed 2.5 bit, the reference's own SignRound v2 tuning on | Qwen2.5-3B-Instruct | 11.3996 | 11.1699 | -2.02 percent |
@@ -159,10 +163,32 @@ auto-round 0.16.0, a later release, wrote the same reference checkpoints as
 0.15.0 at the one operating point it has been run at, under both of the
 reference's tunings (RESULTS.md, Which release of the reference), and 0.16.1,
 published since, wrote them too: seed 42's two 2 bit arms produced again under
-it are the 0.16.0 checkpoints to the bit. The reference arms of the
-Qwen2.5-1.5B-Instruct, Qwen2.5-3B-Instruct and Qwen2.5-7B-Instruct rows and of
-the 8 and 3 bit rows ran on the Linux machine's integrated GPU, the others on
-CPUs. The 4 bit rows from 1.5 to 7 billion parameters are ties. At 1.5 billion
+it are the 0.16.0 checkpoints to the bit.
+
+Two things have changed for whoever installs the reference since these rows were
+made. auto-round 0.17.0, published on 2026-11-26, cannot write those
+checkpoints: its block loss keeps the last position of each calibration sample,
+which the releases these rows face left out. And auto-round leaves torch to its
+installer, where these rows ran on 2.13.0. The 2 bit rows on
+Qwen2.5-0.5B-Instruct were measured again under each of the two changes, three
+seeds each:
+
+| the reference's tuning at 2 bits | 0.15.0 on torch 2.13.0, as above | 0.15.0 on torch 2.16.0 | 0.17.0 on torch 2.13.0 |
+|---|---|---|---|
+| its default | 56.4871, MRound 30.52 percent ahead | 49.5484, MRound 20.78 percent ahead | 64.1593, MRound 38.82 percent ahead |
+| its own SignRound v2 | 43.1769, MRound 9.10 percent ahead | 46.1248, MRound 14.91 percent ahead | 40.9955, MRound 4.26 percent ahead |
+
+MRound is ahead in all eighteen pairs of checkpoints, and by how much moves with
+the environment: at this width a release of auto-round or of torch, like a
+calibration seed, makes the reference's checkpoint another draw. At mixed 2.5
+bits one arm has been made again under 0.17.0, seed 42's at the default tuning,
+and came out 9.15 percent worse. Neither change has been measured on the other
+rows (RESULTS.md, Which release of the reference).
+
+The reference arms of the Qwen2.5-1.5B-Instruct, Qwen2.5-3B-Instruct and
+Qwen2.5-7B-Instruct rows and of the 8 and 3 bit rows ran on the Linux machine's
+integrated GPU, the others on CPUs. The 4 bit rows from 1.5 to 7 billion
+parameters are ties. At 1.5 billion
 both sides ran three seeds, after all three sizes had gone the reference's way
 on one seed a side: MRound is 0.57 percent ahead on the means, inside the
 reference's own spread over the three seeds, 0.99 percent. At 3 and 7 billion
@@ -171,13 +197,13 @@ percent its own 4 bit productions span on Qwen2.5-0.5B-Instruct. At 3 bits both
 sides ran three seeds as well, after seed 42 had put MRound 1.52 percent ahead
 with the reference's own spread at that width unmeasured: MRound is 4.57 percent
 ahead on the means, past that spread over the three seeds, 3.72 percent. The
-three seed rows, that 4 bit one, the 3 bit one, the eight 2 bit ones and the
-five mixed ones, are means over calibration seeds 42, 43 and 44. MRound is ahead
+three seed rows, that 4 bit one, the 3 bit one, the nine 2 bit ones and the six
+mixed ones, are means over calibration seeds 42, 43 and 44. MRound is ahead
 on every seed of every 3 bit, 2 bit and mixed row, and on two of the three at 4
-bits. In nine rows its worst draw still beats the reference's best; in the other
-six the ranges overlap: the
-2 bit rows with the reference's own SignRound v2 tuning on at 0.5, 3 and 7
-billion parameters, the 7 billion row against its default tuning, the mixed
+bits. In ten rows its worst draw still beats the reference's best; in the other
+seven the ranges overlap: the 2 bit rows with the reference's own SignRound v2
+tuning on at 0.5, 3 and 7 billion parameters and at the stronger recipe, the 7
+billion row against its default tuning, the mixed
 Qwen2.5-3B-Instruct row against that tuning, and the 4 bit 1.5 billion row. The
 mixed Qwen2.5-3B-Instruct rows are MRound's allocator scoring layers as the
 reference does, with a gradient at each width's own quantized point, which its
@@ -191,36 +217,55 @@ three; tuned at the reference's own allocation, read back out of the reference's
 checkpoints, it was 0.75 percent ahead of that tuning on the mean, so the gap
 was the allocator's gradient and not the tuning. The reference keeps its
 SignRound v2 tuning behind an option, `enable_alg_ext`, that is off by default,
-and six comparisons have been run both ways so far. At 2 bits the margin is 9.10
-percent with the option on against 30.52 with it off on Qwen2.5-0.5B-Instruct,
-6.38 against 17.21 at 1.5 billion parameters and 3.43 against 15.42 at 3
-billion, so at those sizes most of it sat between the reference's two tunings
-and not between the two implementations; at 7 billion the reference's two
-tunings are level and MRound is about 2 percent ahead of both. At mixed 2.5 bits
-it is 12.88 against 20.68 on Qwen2.5-0.5B-Instruct, so less than half of the
-20.68 sat there, and on Qwen2.5-3B-Instruct the reference's SignRound v2 is 4.79
-percent better than its default, less than MRound's margin over the default,
-6.71 (RESULTS.md says what the pairs leave open; the reference's machine changed
+and six comparisons have been run both ways so far at the default recipe. At 2
+bits the margin is 9.10 percent with the option on against 30.52 with it off on
+Qwen2.5-0.5B-Instruct, 6.38 against 17.21 at 1.5 billion parameters and 3.43
+against 15.42 at 3 billion, so at those sizes most of it sat between the
+reference's two tunings and not between the two implementations (at half a
+billion on torch 2.16.0 a third of it did); at 7 billion
+the reference's two tunings are level and MRound is about 2 percent ahead of
+both. At mixed 2.5 bits it is 12.13 against 20.00 on Qwen2.5-0.5B-Instruct, so
+less than half of the 20.00 sat there, and on Qwen2.5-3B-Instruct the
+reference's SignRound v2 is 4.79 percent better than its default, less than
+MRound's margin over the default, 6.71 (RESULTS.md says what the pairs leave
+open; the reference's machine changed
 operating system release between the two tunings of the two smallest models, and
 arms produced again on the new system are the same checkpoints to the bit, while
-the 3 and 7 billion pairs ran on one system). The 4 bit Qwen2.5-0.5B-Instruct
+the 3 and 7 billion pairs ran on one system). At 2 bits the reference's
+documentation recommends that option together with its stronger recipe, five
+times the steps over four times the samples. With both sides at that recipe on
+Qwen2.5-0.5B-Instruct the margins are 3.07 percent at 2 bits and 7.21 at mixed
+2.5, MRound ahead on every seed of both, and the task suite calls both a tie,
+0.11 points either way. The 4 bit Qwen2.5-0.5B-Instruct
 row is a tie: the reference's own productions of it at that seed span 1.17
-percent, at the same bytes, which MRound reaches at group size 128, the
+percent, at nearly the same bytes, which MRound reaches at group size 128, the
 reference is 0.50 percent ahead, and on the reference's own twelve task
 zero-shot suite the two checkpoints' mean accuracies are 0.16 points apart
-(47.42 against 47.58 percent), the reference 0.60 points ahead at the same
-bytes. At 2 bits on the same model, on MRound's current checkpoints, that suite
-puts MRound 1.70 points ahead on the mean, on every seed, against the
+(47.42 against 47.58 percent), the reference 0.60 points ahead at nearly the
+same bytes. At 2 bits on the same model, on MRound's current checkpoints, that
+suite puts MRound 1.70 points ahead on the mean, on every seed, against the
 reference's default arms, and calls a tie against the arms with the option on,
 MRound 0.13 points ahead on the mean and behind on two seeds of three; its
 checkpoints of the earlier learning rate (below) were 2.05 and 0.49 points
-ahead, both on every seed. At mixed 2.5 bits it is equivocal against the default
-arms, MRound 0.69 points ahead on the mean and behind on one seed of three, and
-0.10 ahead against the arms with the option on, behind on one seed of three: on
-the tasks the option closes most of the distance at both schemes. MRound's
-checkpoints run 2.4 to 6.2 percent larger at the same nominal width and group
-size 64, the larger figures on the larger models (1.2 percent at 128), which is
-stated in every table rather than left out.
+ahead, both on every seed. At 1.5 and 3 billion parameters it puts MRound 2.57
+and 2.86 points ahead of the default arms, on every seed with the ranges apart,
+and 0.67 and 1.40 ahead of the arms with the option on, on every seed and on two
+of three, the ranges overlapping. At mixed 2.5 bits it is equivocal against the
+default arms, MRound 0.91 points ahead on the mean and behind on one seed of
+three, by 0.05, and 0.32 ahead against the arms with the option on, on every
+seed, by 0.07 on two of them: on the tasks the option closes most of the
+distance at both schemes. On Qwen2.5-3B-Instruct at mixed 2.5 bits, as MRound
+ships, it puts MRound 1.76 and 0.32 points ahead of the two tunings, both on
+every seed, and at 3 bits on Qwen2.5-0.5B-Instruct 0.95 ahead on the means of
+three seeds a side, on every seed. At 4 bits on Qwen2.5 it calls ties at every
+size, as the perplexity does; on SmolLM2-135M-Instruct, whose perplexity margins
+at 4 bits and at mixed 2.5 bits are the largest in the table, it calls ties at
+both, and at 2 bits, where the perplexity has MRound 34.64 percent ahead, it
+puts the reference 1.46 points ahead; that model scores near chance on most of
+the suite's tasks. MRound's checkpoints run 0.9 to 5.4 percent larger at the
+same nominal width and group size 64, the larger figures at the narrower widths
+and on the larger models (0.9 percent at 128), which is stated in every table
+rather than left out.
 
 The 2 bit rows are MRound at the reference's learning rate below 4 bits, which
 it follows since 0.1.0a6 ([CHANGELOG.md](CHANGELOG.md)), every seed of every
@@ -252,33 +297,40 @@ distances, the evaluator check, a peak read from a log) say so where they
 appear.
 
 The honest caveat, stated once here and again there: these are five models, of
-seven billion parameters at most, scored by perplexity on one corpus, and only
-thirteen comparisons so far by a zero-shot task suite as well, two of them on
-MRound's current 2 bit checkpoints, where against the reference's own SignRound
-v2 tuning the suite calls a tie, four at 8 and 3 bits, against round-to-nearest
-and against the reference, and two at 4 bits, against GPTQ and AWQ. At 2 bits
-the margin against the reference's default tuning is 30.52, 17.21, 15.42 and
-1.96 percent from 0.5 to 7 billion parameters, and against its own SignRound v2
-tuning 9.10, 6.38, 3.43 and 2.05: against the method MRound implements the lead
-shrinks as the model grows, and at 7 billion it is a level result that MRound
-wins on every seed rather than a margin to quote alone. At 4 bits from 1.5 to 7
-billion parameters every row is a tie by the reference's own spread: MRound 0.57
-percent ahead on the means of three seeds a side at 1.5 billion, and the
-reference 0.54 and 0.25 percent ahead at 3 and 7 billion on one seed a side,
-where at half a billion MRound is 1.27 percent ahead; 8 and 3 bits have one row
-each, at half a billion parameters, a tie at 8 bits on one seed and MRound 4.57
-percent ahead of the reference at 3 on the means of three seeds a side, past the
-reference's own spread, where the task suite puts it 5.50 points ahead of
-round-to-nearest on one seed; and the mixed rows stop at three billion, and the
-size at which MRound's allocator changes its scoring gradients, 2.5 billion
-weights in the scored layers, lies between the two models measured on either
-side of it, with nothing measured between them. Outside the rows that say
+seven billion parameters at most, scored by perplexity on one corpus, and
+thirty one comparisons so far by a zero shot task suite as well, on the four
+models up to three billion parameters; the 7 billion rows rest on perplexity
+alone. Against the reference's own SignRound v2 tuning the suite puts MRound
+ahead on the mean of all five tables measured both ways at the default recipe,
+by 0.13 to 1.40 points, with the ranges overlapping in all five, and level with
+it at the stronger one, and on SmolLM2-135M-Instruct, where the perplexity
+margins are largest, it calls ties at 4 and mixed 2.5 bits and favors the
+reference at 2. At 2 bits the margin against the reference's default tuning is
+30.52, 17.21, 15.42 and 1.96 percent from 0.5 to 7 billion parameters, and
+against its own SignRound v2 tuning 9.10, 6.38, 3.43 and 2.05, on one release of
+auto-round and of torch, and at half a billion, where two more environments were
+measured, the sign held and the size did not: against the method MRound
+implements the lead shrinks as the model grows, and at 7 billion it is a level
+result that MRound wins on every seed rather than a margin to quote alone. At 4
+bits from 1.5 to 7 billion parameters every row is a tie by the reference's own
+spread: MRound 0.57 percent ahead on the means of three seeds a side at 1.5
+billion, and the reference 0.54 and 0.25 percent ahead at 3 and 7 billion on one
+seed a side, where at half a billion MRound is 1.27 percent ahead; 8 and 3 bits
+have one row each, at half a billion parameters, a tie at 8 bits on one seed and
+MRound 4.57 percent ahead of the reference at 3 on the means of three seeds a
+side, past the reference's own spread, where the task suite puts it 5.50 points
+ahead of round-to-nearest on one seed; and the mixed rows stop at three billion,
+and the size at which MRound's allocator changes its scoring gradients, 2.5
+billion weights in the scored layers, lies between the two models measured on
+either side of it, with nothing measured between them. Outside the rows that say
 otherwise, every reference arm ran AutoRound's default tuning: the 2 bit arms at
 every size and the mixed 2.5 bit Qwen2.5-0.5B-Instruct and Qwen2.5-3B-Instruct
 arms have been run with `enable_alg_ext` as well. The other margins are against
-the reference as it ships, and none is against the configuration its
+the reference as it ships. Against the configuration its
 documentation recommends at 2 bits, that option together with its stronger
-recipe.
+recipe, there are the two Qwen2.5-0.5B-Instruct rows and nothing on a larger
+model, and the 2 bit margin there, 3.07 percent, is a third of the one at the
+default recipe.
 
 ---
 
@@ -318,12 +370,9 @@ of returning something plausible.
 
 GGUF export and Core ML export are not implemented, so the only output format
 today is an MLX checkpoint. Zero-shot task evaluation runs
-(`mround eval --zeroshot`), and thirteen comparisons have been through it so
-far, the 4 bit one, the 2 bit and mixed 2.5 bit ones against each of the
-reference's two tunings, the 2 bit pair again on MRound's current checkpoints, 8
-and 3 bits against round-to-nearest and against the reference, and 4 bits
-against GPTQ and AWQ, all on Qwen2.5-0.5B-Instruct; every other number above
-rests on perplexity alone.
+(`mround eval --zeroshot`), and thirty one comparisons have been through it so
+far, on four models up to three billion parameters (RESULTS.md lists them);
+every other number above rests on perplexity alone.
 Vision and multimodal models are not supported. Nineteen families of dense
 language models are tested at the defaults, MRound ahead of round-to-nearest on
 eighteen and level on the nineteenth, every checkpoint generating in stock

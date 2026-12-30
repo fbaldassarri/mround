@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import re
+import statistics
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,7 @@ import pytest
 
 from mround.eval.results import (
     ENVIRONMENTS_DIR,
+    MODEL_WEIGHTS_PATH,
     SCHEMA_VERSION,
     RunRecord,
     append_record,
@@ -26,6 +28,7 @@ from mround.eval.results import (
     capture_packages,
     peak_resident_bytes,
     read_ledger,
+    reference_size,
     write_environment_manifest,
 )
 
@@ -951,6 +954,626 @@ class TestProjectLedger:
             twin_seconds = twin["cost"]["reference_seconds_detail"]["quantize"]
             assert 1.05 < seconds / twin_seconds < 1.06, f"row {number}"
 
+    # The reference as its documentation recommends it at 2 bits, its SignRound
+    # v2 tuning at 1,000 steps over 512 samples, beside MRound at that recipe:
+    # Qwen2.5-0.5B-Instruct at mixed 2.5 and at 2 bits on seeds 42 to 44
+    # (MEMORY.md, "R5's strongest corner on three seeds"). With each table,
+    # MRound's lead on the means, the reference's spread over the seeds and
+    # MRound's, and MRound's worst seed against the reference's best, which is
+    # below zero where the ranges stand apart.
+    STRONGEST_CORNER = (
+        ("mixed 2.5", (358, 360, 361), -0.07212916, (0.03677545, 0.03265636), -0.04279324),
+        ("2 bits", (353, 362, 363), -0.03069283, (0.09406081, 0.10069079), 0.07773492),
+    )
+    # The two readings of the corner made twice: the row and the earlier one,
+    # head to head and then on the task suite.
+    CORNER_REPEATS = ((358, 352), (359, 48))
+    CORNER_SUITES_REPEAT = ((366, 355), (367, 327))
+    # The corner beside what each of the two settings does alone, all at seed
+    # 42: the default recipe with the option off and on, then the stronger one.
+    RECIPE_BY_OPTION = (
+        ("mixed 2.5", ((216,), (215,), (48, 359), (352, 358))),
+        ("2 bits", ((160,), (159,), (354,), (353,))),
+    )
+
+    def test_the_strongest_corner_is_one_configuration_on_three_seeds(self) -> None:
+        # The rows of a table differ in what the seed decides and in nothing
+        # else but the Mac's system, which was updated after row 353. Here the
+        # seed also decides MRound's allocation at mixed 2.5, thirteen bytes of
+        # its configuration file with it, and MRound's allocator peak.
+        entries = self._entries()
+        assert len(entries) >= 371
+        of_the_seed = (
+            *self.OF_THE_SEED,
+            "cost.mround_scoring_seconds",
+            "environment.system",
+            "memory.mround_peak_bytes",
+            "scheme.layers_by_width",
+            "storage.disk_bytes",
+        )
+        for scheme, numbers, lead, spreads, gap in self.STRONGEST_CORNER:
+            rows = [entries[number - 1] for number in numbers]
+            first = self._leaves(rows[0])
+            for number, row in zip(numbers[1:], rows[1:], strict=True):
+                ours = self._leaves(row)
+                assert set(ours) == set(first), f"row {number}"
+                for key, value in first.items():
+                    if key in self.OF_THE_ROW or key.startswith(of_the_seed):
+                        continue
+                    assert ours[key] == value, f"row {number} {key}"
+            assert [row["calibration"]["seed"] for row in rows] == [42, 43, 44], scheme
+            assert rows[0]["model"] == "Qwen/Qwen2.5-0.5B-Instruct"
+            assert (rows[0]["tuning"]["iters"], rows[0]["tuning"]["n_samples"]) == (1000, 512)
+            block = rows[0]["reference_environment"]
+            assert (block["auto_round"], block["algorithm"]) == ("0.15.0", "SignRoundV2Config")
+            assert (block["device"], block["precision"]) == ("cpu", "float32")
+            sizes = [row["storage"]["disk_bytes"] for row in rows]
+            assert max(sizes) - min(sizes) <= 13, scheme
+            mround = [row["perplexity"]["quantized"] for row in rows]
+            reference = [row["perplexity"]["reference"] for row in rows]
+            assert all(ours < theirs for ours, theirs in zip(mround, reference, strict=True))
+            assert sum(mround) / sum(reference) - 1 == pytest.approx(lead, abs=5e-8)
+            for values, spread in zip((reference, mround), spreads, strict=True):
+                assert max(values) / min(values) - 1 == pytest.approx(spread, abs=5e-8)
+            assert max(mround) / min(reference) - 1 == pytest.approx(gap, abs=5e-8)
+
+    def test_the_strongest_corner_made_twice_repeats_every_figure(self) -> None:
+        # MRound's mixed 2.5 checkpoint at the stronger recipe, of September
+        # and of December, is one file, so the rows that score it again repeat
+        # the three perplexities and every task figure to the last digit.
+        entries = self._entries()
+        assert len(entries) >= 371
+        for number, earlier in self.CORNER_REPEATS:
+            row, before = entries[number - 1], entries[earlier - 1]
+            assert row["perplexity"] == before["perplexity"], f"row {number}"
+            assert row["storage"] == before["storage"], f"row {number}"
+            assert row["tuning"]["iters"] == before["tuning"]["iters"] == 1000
+        for number, earlier in self.CORNER_SUITES_REPEAT:
+            row, before = entries[number - 1], entries[earlier - 1]
+            assert (
+                row["evaluation"]["head_to_head_row"],
+                before["evaluation"]["head_to_head_row"],
+            ) in self.CORNER_REPEATS
+            assert row["evaluation"]["suite"] == before["evaluation"]["suite"]
+            assert row["tasks"] == before["tasks"], f"row {number}"
+
+    # The release after the ones that write 0.15.0's checkpoints: the 2 bit
+    # table's six reference arms and seed 42's mixed 2.5 one produced again
+    # under auto-round 0.17.0, each beside the 0.15.0 row whose MRound checkpoint
+    # it was scored against, with how far the release moved the reference
+    # (MEMORY.md, "R11's two 2 bit arms", "R11's mixed arm" and "R11 on three
+    # seeds").
+    LATER_RELEASE = (
+        (
+            "2 bits",
+            "default",
+            ((364, 160, 0.31336389), (376, 162, 0.28590586), (377, 164, -0.14191042)),
+        ),
+        (
+            "2 bits",
+            "SignRound v2",
+            ((365, 159, -0.10180720), (378, 161, 0.01054889), (379, 163, -0.05074250)),
+        ),
+        ("mixed 2.5", "default", ((372, 227, 0.09147277),)),
+    )
+    # What the mixed arm's plan moves with it, and what the older twins do not
+    # record: rows 162 and 227 predate the reference arm's own block.
+    OF_THE_PLAN = ("scheme.reference_layers_by_width", "storage.reference_packed_bytes")
+    UNRECORDED = frozenset({"device", "precision", "torch_compile"})
+    # The rows from 376 on count the reference's zero points in its size, and
+    # test_the_reference_s_size_counts_its_zero_points_in_every_row recounts the
+    # rows before them.
+    OF_THE_COUNT = ("storage.reference_packed_bytes", "storage.reference_zero_point_bytes")
+
+    def test_the_later_release_moves_the_reference_arm_alone(self) -> None:
+        # Outside the reference arm the row repeats its twin, but for the Mac's
+        # system, updated in between, and the count above. The reference was
+        # asked for the same arm on the same machine; the release is what
+        # differs, its environment with it and, under the SignRound v2 tuning,
+        # a block forward it compiles where 0.15.0 ran it eagerly. The arms went
+        # both ways under each tuning. At mixed 2.5 the release also plans the
+        # widths anew, six layers more at 2 bits.
+        entries = self._entries()
+        assert len(entries) >= 379
+        weights = self._weights()
+        for scheme, _, pairs in self.LATER_RELEASE:
+            for number, twin_number, moved in pairs:
+                row, twin = entries[number - 1], entries[twin_number - 1]
+                ours, theirs = self._leaves(row), self._leaves(twin)
+                for key, value in theirs.items():
+                    if key in self.OF_THE_ROW or key.startswith(self.REFERENCE_ARM):
+                        continue
+                    if key == "environment.system" or key in self.OF_THE_COUNT:
+                        continue
+                    if scheme == "mixed 2.5" and key.startswith(self.OF_THE_PLAN):
+                        continue
+                    assert ours[key] == value, f"row {number} {key}"
+                if scheme == "mixed 2.5":
+                    plans = [r["scheme"]["reference_layers_by_width"] for r in (row, twin)]
+                    assert plans == [{"2": 64, "3": 104}, {"2": 58, "3": 110}]
+                else:
+                    assert reference_size(row, weights) == reference_size(twin, weights)
+                block, before = row["reference_environment"], twin["reference_environment"]
+                assert (block["auto_round"], before["auto_round"]) == ("0.17.0", "0.15.0")
+                unrecorded = {key for key in self.OF_THE_ARM if before[key] is None}
+                assert unrecorded <= self.UNRECORDED, f"row {twin_number}"
+                for key in set(self.OF_THE_ARM) - {"auto_round"} - unrecorded:
+                    assert block[key] == before[key], f"row {number} reference {key}"
+                # The older rows predate the field and ran the default tuning.
+                assert block["algorithm"] == (before["algorithm"] or "SignRoundConfig")
+                assert block["block_forward_compile"] is True, f"row {number}"
+                reference = row["perplexity"]["reference"] / twin["perplexity"]["reference"] - 1
+                assert reference == pytest.approx(moved, abs=5e-8), f"row {number}"
+                assert row["perplexity"]["quantized"] < row["perplexity"]["reference"]
+
+    # The 2 bit table's six reference arms made again under auto-round 0.15.0 on
+    # torch 2.16.0 in place of 2.13.0, each beside the row whose MRound checkpoint
+    # it was scored against (Q-037).
+    LATER_TORCH = (
+        (
+            "2 bits",
+            "default",
+            ((387, 160, -0.14808472), (393, 162, -0.01411208), (394, 164, -0.18506198)),
+        ),
+        (
+            "2 bits",
+            "SignRound v2",
+            ((395, 159, -0.09424302), (396, 161, 0.20634327), (397, 163, 0.12117730)),
+        ),
+    )
+
+    def test_the_later_torch_moves_the_reference_arm_alone(self) -> None:
+        # The release of auto-round, the machine, the precision and the text stay,
+        # and torch is what differs, its environment with it and the Mac's system,
+        # updated in between. The block forward is compiled or not as 0.15.0 does
+        # it under each tuning on either torch.
+        entries = self._entries()
+        assert len(entries) >= 397
+        weights = self._weights()
+        for _, tuning, pairs in self.LATER_TORCH:
+            for number, twin_number, moved in pairs:
+                row, twin = entries[number - 1], entries[twin_number - 1]
+                ours, theirs = self._leaves(row), self._leaves(twin)
+                for key, value in theirs.items():
+                    if key in self.OF_THE_ROW or key.startswith(self.REFERENCE_ARM):
+                        continue
+                    if key == "environment.system" or key in self.OF_THE_COUNT:
+                        continue
+                    assert ours[key] == value, f"row {number} {key}"
+                assert reference_size(row, weights) == reference_size(twin, weights)
+                block, before = row["reference_environment"], twin["reference_environment"]
+                assert (block["torch"], before["torch"]) == ("2.16.0+cpu", "2.13.0+cpu")
+                unrecorded = {key for key in self.OF_THE_ARM if before[key] is None}
+                assert unrecorded <= self.UNRECORDED, f"row {twin_number}"
+                for key in set(self.OF_THE_ARM) - {"torch"} - unrecorded:
+                    assert block[key] == before[key], f"row {number} reference {key}"
+                own = tuning == "SignRound v2"
+                assert block["algorithm"] == ("SignRoundV2Config" if own else "SignRoundConfig")
+                assert block["block_forward_compile"] is not own, f"row {number}"
+                reference = row["perplexity"]["reference"] / twin["perplexity"]["reference"] - 1
+                assert reference == pytest.approx(moved, abs=5e-8), f"row {number}"
+
+    def test_results_md_reads_the_2_bit_lead_in_every_environment(self) -> None:
+        # Three seeds in each of three environments of the reference under each
+        # of its tunings, against MRound's three checkpoints.
+        entries = self._entries()
+        assert len(entries) >= 397
+
+        def arms(which: Any, tuning: str, at: int) -> list[float]:
+            """The reference's three perplexities, at 0 the later arms, at 1 their twins."""
+            (pairs,) = [p for scheme, name, p in which if (scheme, name) == ("2 bits", tuning)]
+            return [entries[pair[at] - 1]["perplexity"]["reference"] for pair in pairs]
+
+        ours = [entries[number - 1]["perplexity"]["quantized"] for number in (160, 162, 164)]
+        found = {
+            tuning: [
+                arms(self.LATER_TORCH, tuning, 1),
+                arms(self.LATER_TORCH, tuning, 0),
+                arms(self.LATER_RELEASE, tuning, 0),
+            ]
+            for tuning in ("default", "SignRound v2")
+        }
+        ahead = [
+            mine < theirs
+            for environments in found.values()
+            for seeds in environments
+            for mine, theirs in zip(ours, seeds, strict=True)
+        ]
+        assert ahead == [True] * 18
+        mround = statistics.fmean(ours)
+        means = {t: [statistics.fmean(seeds) for seeds in e] for t, e in found.items()}
+        lead = {t: [100 * (1 - mround / mean) for mean in m] for t, m in means.items()}
+        flat = self._flat(self._results_md())
+        default, own = means["default"], means["SignRound v2"]
+        assert (
+            f"run from {min(default):.2f} to {max(default):.2f} under the default tuning and from"
+            f" {min(own):.2f} to {max(own):.2f} under the SignRound v2 one, so MRound's lead runs"
+            f" from {min(lead['default']):.2f} to {max(lead['default']):.2f} percent and from"
+            f" {min(lead['SignRound v2']):.2f} to {max(lead['SignRound v2']):.2f},"
+        ) in flat
+        older, newer = (1 - own[at] / default[at] for at in (0, 1))
+        assert (
+            f"the option takes {100 * newer:.2f} percent off its mean perplexity on 2.16.0 and"
+            f" {100 * older:.2f} on 2.13.0"
+        ) in flat
+        closed = [(default[at] - own[at]) / (default[at] - mround) for at in (1, 0)]
+        assert (
+            f"so it closes {100 * closed[0]:.0f} percent of the gap to MRound on the one and"
+            f" {100 * closed[1]:.0f} on the other"
+        ) in flat
+        best = [min(found[tuning][1]) for tuning in ("default", "SignRound v2")]
+        assert (
+            f"its worst seed {100 * (1 - max(ours) / best[0]):.2f} percent below the best of the"
+            f" default tuning's and {100 * (1 - max(ours) / best[1]):.2f} below the best of the"
+            " SignRound v2 one's"
+        ) in flat
+
+    @staticmethod
+    def _percent(ours: float, theirs: float) -> str:
+        return f"{100 * (ours / theirs - 1):+.2f} percent"
+
+    def test_results_md_prints_the_strongest_corner_and_the_later_release(self) -> None:
+        # The perplexity tables of the two sections above, printed from the
+        # rows they cite and looked for in the document.
+        entries = self._entries()
+        assert len(entries) >= 371
+        results = self._results_md()
+
+        def figures(number: int) -> tuple[float, float]:
+            perplexity = entries[number - 1]["perplexity"]
+            return perplexity["reference"], perplexity["quantized"]
+
+        lines = ["| scheme | seed | reference | MRound | MRound against it | ledger |"]
+        lines.append("|" + "---|" * 6)
+        for scheme, numbers, *_ in self.STRONGEST_CORNER:
+            pairs = [figures(number) for number in numbers]
+            for at, (number, (theirs, ours)) in enumerate(zip(numbers, pairs, strict=True)):
+                seed = entries[number - 1]["calibration"]["seed"]
+                cells = [scheme if at == 0 else "", str(seed), f"{theirs:.4f}", f"{ours:.4f}"]
+                lines.append(self._row([*cells, self._percent(ours, theirs), f"row {number}"]))
+            theirs, ours = (statistics.fmean(side) for side in zip(*pairs, strict=True))
+            lines.append(
+                self._row(
+                    [
+                        "",
+                        "**mean**",
+                        f"{theirs:.4f}",
+                        f"**{ours:.4f}**",
+                        f"**{self._percent(ours, theirs)}**",
+                        "",
+                    ]
+                )
+            )
+        assert "\n".join(lines) in results
+
+        head = "| scheme | recipe | the option | reference | MRound | MRound against it | ledger |"
+        lines = [head, "|" + "---|" * 7]
+        settings = [(steps, option) for steps in ("200", "1,000") for option in ("off", "on")]
+        for scheme, cited in self.RECIPE_BY_OPTION:
+            for at, (of_one_arm, (steps, option)) in enumerate(zip(cited, settings, strict=True)):
+                assert len({figures(number) for number in of_one_arm}) == 1, of_one_arm
+                theirs, ours = figures(of_one_arm[0])
+                assert entries[of_one_arm[0] - 1]["calibration"]["seed"] == 42
+                ledger = "rows " if len(of_one_arm) > 1 else "row "
+                ledger += ", ".join(str(number) for number in of_one_arm)
+                cells = [scheme if at == 0 else "", f"{steps} steps", option]
+                cells += [f"{theirs:.4f}", f"{ours:.4f}", self._percent(ours, theirs), ledger]
+                lines.append(self._row(cells))
+        assert "\n".join(lines) in results
+
+        assert self._moved_table(self.LATER_RELEASE, "under 0.15.0", "under 0.17.0") in results
+        assert self._moved_table(self.LATER_TORCH, "on 2.13.0", "on 2.16.0") in results
+
+    HEAD_TO_HEAD = ("reference", "MRound", "MRound against it")
+
+    @classmethod
+    def _tables(cls, text: str) -> list[list[dict[str, str]]]:
+        """Every table of a document as its lines, each a cell by its column's name."""
+        tables: list[list[dict[str, str]]] = []
+        head: list[str] | None = None
+        for line in text.splitlines():
+            if not line.startswith("|"):
+                head = None
+                continue
+            cells = [cell.strip().strip("*") for cell in line.strip("|").split("|")]
+            if head is None:
+                head = cells
+                tables.append([])
+            elif not set(line) <= set("|-"):
+                tables[-1].append(dict(zip(head, cells, strict=True)))
+        return tables
+
+    def test_results_md_prints_every_head_to_head_from_the_rows_it_cites(self) -> None:
+        # Each line of a table that sets a reference beside MRound cites its
+        # rows and prints their figures, the means where it cites several, and
+        # a mean line prints the means of the lines above it.
+        entries = self._entries()
+        assert len(entries) >= 380
+        tables = [
+            table
+            for table in self._tables(self._results_md())
+            if {*self.HEAD_TO_HEAD, "ledger"} <= set(table[0])
+        ]
+        assert len(tables) >= 16
+        lines = means = 0
+        columns = []
+        for table in tables:
+            above: list[tuple[float, ...]] = []
+            columns.append([line["reference"] for line in table])
+            for line in table:
+                cited = [int(number) for number in re.findall(r"\d+", line["ledger"])]
+                if cited:
+                    found = [entries[number - 1]["perplexity"] for number in cited]
+                    if "original" in line:
+                        assert {f"{p['original']:.4f}" for p in found} == {line["original"]}, cited
+                    sides = [(p["reference"], p["quantized"]) for p in found]
+                    above.append(tuple(statistics.fmean(side) for side in zip(*sides, strict=True)))
+                    theirs, ours = above[-1]
+                    lines += 1
+                else:
+                    assert line.get("seed") == "mean", line
+                    theirs, ours = (statistics.fmean(side) for side in zip(*above, strict=True))
+                    above = []
+                    means += 1
+                printed = [line[column] for column in self.HEAD_TO_HEAD]
+                assert printed == [f"{theirs:.4f}", f"{ours:.4f}", self._percent(ours, theirs)], (
+                    line
+                )
+        assert lines >= 54
+        assert means >= 12
+        # A table of the SignRound v2 arms repeats the default ones beside them.
+        beside = "the reference's default arm"
+        repeated = [[line[beside] for line in table] for table in tables if beside in table[0]]
+        assert len(repeated) == 3
+        for column in repeated:
+            assert column in columns
+
+    def test_the_readme_s_table_is_results_md_s(self) -> None:
+        # The README sums the head to head tables up in one, whose every line is
+        # printed in RESULTS.md, so a table that moves there moves here as well.
+        (table,) = [
+            table
+            for table in self._tables(self._public("README.md"))
+            if {"scheme", "model", "reference", "MRound"} <= set(table[0])
+        ]
+        assert len(table) >= 22
+        printed = [
+            [cell.strip().strip("*") for cell in line.strip("|").split("|")]
+            for line in self._results_md().splitlines()
+            if line.startswith("|")
+        ]
+        for line in table:
+            figures = {line["reference"], line["MRound"], line[""]}
+            assert any(figures <= set(cells) for cells in printed), line
+        # And its small one, the 2 bit lead in each environment of the reference.
+        (small,) = [
+            table
+            for table in self._tables(self._public("README.md"))
+            if "the reference's tuning at 2 bits" in table[0]
+        ]
+        cells = [cell for line in small for cell in list(line.values())[1:]]
+        assert len(cells) == 6
+        for cell in cells:
+            theirs, lead = cell.removesuffix(" percent ahead").split(", MRound ")
+            assert any({theirs, f"-{lead} percent"} <= set(line) for line in printed), cell
+
+    @classmethod
+    def _moved_table(cls, arms: Any, before: str, now: str) -> str:
+        """Reference arms made twice, the earlier and the later beside MRound."""
+        entries = cls._entries()
+        later = now.removeprefix("under ").removeprefix("on ")
+        lines = [
+            f"| scheme | the reference's tuning | seed | {before} | {now} | moved by | MRound"
+            f" | MRound against {later} | ledger |",
+            "|" + "---|" * 9,
+        ]
+        above = None
+        for scheme, tuning, pairs in arms:
+            figures = []
+            for number, twin, *_ in pairs:
+                row = entries[number - 1]
+                perplexity = row["perplexity"]
+                theirs = entries[twin - 1]["perplexity"]["reference"]
+                figures.append((theirs, perplexity["reference"], perplexity["quantized"]))
+                first = len(figures) == 1
+                cells = [scheme if first and scheme != above else "", tuning if first else ""]
+                cells += [str(row["calibration"]["seed"]), *cls._moved(*figures[-1])]
+                lines.append(cls._row([*cells, f"rows {twin}, {number}"]))
+            above = scheme
+            if len(figures) > 1:
+                old, new, by, ours, lead = cls._moved(
+                    *(statistics.fmean(side) for side in zip(*figures, strict=True))
+                )
+                cells = ["", "", "**mean**", old, new, by, f"**{ours}**", f"**{lead}**", ""]
+                lines.append(cls._row(cells))
+        return "\n".join(lines)
+
+    @classmethod
+    def _moved(cls, old: float, new: float, ours: float) -> list[str]:
+        moved, lead = cls._percent(new, old), cls._percent(ours, new)
+        return [f"{old:.4f}", f"{new:.4f}", moved, f"{ours:.4f}", lead]
+
+    # The rows behind each sentence of RESULTS.md that opens "Size is", in the
+    # document's order. Its tables with a size column name theirs beside it.
+    SIZES_IN_PROSE = (
+        (88,),  # Qwen2.5-0.5B-Instruct, 2 bits
+        (105,),
+        (92,),  # Qwen2.5-1.5B-Instruct, 2 bits
+        (124,),  # Qwen2.5-3B-Instruct, 2 bits
+        (127,),
+        (43, 49),  # mixed 2.5 on Qwen2.5-0.5B-Instruct and SmolLM2-135M-Instruct
+        (108,),
+        (181,),  # Qwen2.5-3B-Instruct, mixed 2.5
+        (201,),
+        (358, 353),  # the strongest corner, mixed 2.5 and 2 bits
+    )
+
+    @staticmethod
+    def _weights() -> dict[str, dict[str, int]]:
+        path = REPO_ROOT / MODEL_WEIGHTS_PATH
+        models: dict[str, dict[str, int]] = json.loads(path.read_text(encoding="utf-8"))["models"]
+        return models
+
+    @staticmethod
+    def _flat(text: str) -> str:
+        return " ".join(text.split())
+
+    @classmethod
+    def _sizes_in_tables(cls, text: str) -> list[tuple[str, list[int]]]:
+        """Each size cell of the document's tables with the rows cited beside it."""
+        found: list[tuple[str, list[int]]] = []
+        column: int | None = None
+        for line in text.splitlines():
+            if not line.startswith("|"):
+                column = None
+                continue
+            cells = [cell.strip() for cell in line.strip("|").split("|")]
+            if column is None:
+                column = cells.index("size") if "size" in cells else -1
+            elif column >= 0 and cells[column].endswith(" percent"):
+                numbers = [int(number) for number in re.findall(r"\d+", cells[-1])]
+                found.append((cells[column].removesuffix(" percent"), numbers))
+        return found
+
+    def _larger(self) -> dict[int, float]:
+        """By row, how much larger MRound's checkpoint is than the reference's, in percent."""
+        weights = self._weights()
+        return {
+            number: 100 * (row["storage"]["disk_bytes"] / reference_size(row, weights) - 1)
+            for number, row in enumerate(self._entries(), start=1)
+            if number != 130 and (row["storage"] or {}).get("reference_packed_bytes") is not None
+        }
+
+    def test_the_reference_s_size_counts_its_zero_points_in_every_row(self) -> None:
+        # The rows before the field hold the count without them (MEMORY.md
+        # D-091). Recounted from the model's own weights each gives its
+        # scheme's bytes, but for row 130, retracted because it packed the
+        # dense head of the reference at 2 bits.
+        weights = self._weights()
+        refused, recounted = [], 0
+        for number, row in enumerate(self._entries(), start=1):
+            storage = row["storage"] or {}
+            if storage.get("reference_packed_bytes") is None:
+                continue
+            try:
+                size = reference_size(row, weights)
+            except ValueError:
+                refused.append(number)
+                continue
+            counted = storage.get("reference_zero_point_bytes") is not None
+            assert counted == (number > 375), f"row {number}"
+            model, bits = weights[row["model"]], row["scheme"]["bits"]
+            groups = model["block_weights"] // row["scheme"]["group_size"]
+            if bits is None:
+                # Every layer sits between the narrowest and the widest width.
+                widths = row["scheme"]["reference_layers_by_width"] or {"2": 1, "4": 1}
+                low, high = min(map(int, widths)), max(map(int, widths))
+            else:
+                low = high = bits
+            least, most = (
+                (model["block_weights"] + groups) * width // 8
+                + 2 * (groups + model["other_weights"])
+                for width in (low, high)
+            )
+            assert least <= size <= most, f"row {number}"
+            recounted += 1
+        assert refused == [130]
+        assert recounted >= 172
+        # What auto-round 0.15.0 itself wrote when it packed this model.
+        rows = self._entries()
+        assert reference_size(rows[159], weights) == 374_448_896
+        assert reference_size(rows[94], weights) == 465_303_296
+
+    def test_a_row_that_counts_the_zero_points_is_answered_as_it_stands(self) -> None:
+        row = {"model": "m", "scheme": {"bits": 4, "group_size": 64}}
+        weights = {"m": {"block_weights": 6400, "other_weights": 100}}
+        # 3,200 bytes of codes, 100 scales and 100 dense weights at 16 bits.
+        old = row | {"storage": {"reference_packed_bytes": 3600}}
+        assert reference_size(old, weights) == 3650
+        new = {"reference_packed_bytes": 3650, "reference_zero_point_bytes": 50}
+        assert reference_size(row | {"storage": new}, weights) == 3650
+        with pytest.raises(ValueError, match="m at group size 64: 3,601 bytes"):
+            reference_size(row | {"storage": {"reference_packed_bytes": 3601}}, weights)
+
+    def test_results_md_prints_every_size_from_the_ledger(self) -> None:
+        results, larger = self._results_md(), self._larger()
+        tables = self._sizes_in_tables(results)
+        assert len(tables) >= 10
+        for printed, numbers in tables:
+            for number in numbers:
+                assert printed == f"{larger[number]:+.2f}", f"row {number}"
+        said = re.findall(r"Size is (?:the same )?([-+\d., and]+?) percent", self._flat(results))
+        expected = [
+            " and ".join(f"{larger[number]:+.2f}" for number in numbers)
+            for numbers in self.SIZES_IN_PROSE
+        ]
+        assert said == expected
+        assert results.count("Size is") - results.count("**Size is reported") == len(said)
+
+    def test_the_documents_give_the_range_of_sizes_the_rows_give(self) -> None:
+        results, larger = self._results_md(), self._larger()
+        numbers = {
+            *(n for _, cited in self._sizes_in_tables(results) for n in cited),
+            *(n for cited in self.SIZES_IN_PROSE for n in cited),
+        }
+        entries, weights = self._entries(), self._weights()
+        by_group: dict[int, list[float]] = {}
+        before: list[float] = []
+        zero_points: list[float] = []
+        for number in numbers:
+            row = entries[number - 1]
+            group_size = row["scheme"]["group_size"]
+            by_group.setdefault(group_size, []).append(larger[number])
+            packed, size = row["storage"]["reference_packed_bytes"], reference_size(row, weights)
+            if packed != size:
+                zero_points.append(100 * (1 - packed / size))
+                if group_size == 64:
+                    before.append(100 * (row["storage"]["disk_bytes"] / packed - 1))
+        assert set(by_group) == {64, 128}
+        low, high = min(by_group[64]), max(by_group[64])
+        coarse = by_group[128][0]
+        flat = self._flat(results)
+        assert (
+            f"MRound's checkpoints run {low:.1f} to {high:.1f} percent larger than the"
+            f" reference's at the same nominal width and group size 64, and {coarse:.1f} percent"
+            " larger at group size 128"
+        ) in flat
+        assert (
+            f"({larger[159]:.2f} percent at 2 bits on Qwen2.5-0.5B-Instruct and"
+            f" {larger[243]:.2f} at 8) and grows with the share of the model its block"
+            f" stack holds ({larger[151]:.2f} at 2 bits on Qwen2.5-3B-Instruct)"
+        ) in flat
+        assert (
+            f"which took {min(zero_points):.2f} to {max(zero_points):.2f} percent off the"
+            f" reference's size and put MRound's excess at {min(before):.1f} to"
+            f" {max(before):.1f} percent at group size 64;"
+        ) in flat
+        # At 4 bits MRound's coarser grouping against the reference's finer one: the
+        # codes, 32 bits a group of 128 and the dense tensors, as MLX stores them.
+        model = weights["Qwen/Qwen2.5-0.5B-Instruct"]
+        coarser = model["block_weights"] // 2 + model["block_weights"] // 128 * 4
+        coarser += 2 * model["other_weights"]
+        finer = reference_size(entries[94], weights)
+        assert (
+            f"MRound's checkpoint at group size 128 holds {coarser:,} bytes of tensors,"
+            f" {100 * (1 - coarser / finer):.2f} percent fewer than the reference's {finer:,} at 64"
+        ) in flat
+        three = ", ".join(f"{larger[number]:.2f}" for number in (159, 165, 151))
+        assert (
+            f"MRound's checkpoints are {three} and {larger[153]:.2f} percent larger than the"
+            " reference's packed at the same width"
+        ) in flat
+        assert (
+            f"MRound's checkpoints run {low:.1f} to {high:.1f} percent larger at the same nominal"
+            " width and group size 64, the larger figures at the narrower widths and on the larger"
+            f" models ({coarse:.1f} percent at 128)"
+        ) in self._flat(self._public("README.md"))
+
+    @staticmethod
+    def _row(cells: list[str]) -> str:
+        """A table's line, an empty cell printed as one space."""
+        return "|" + "|".join(f" {cell} " if cell else " " for cell in cells) + "|"
+
     # The memory work, 2026-10-11: row 92's MRound arm produced again by the
     # tree that loads lazily, releases each finished block, keeps two streams
     # and holds the codes one byte each, and scored against row 92's
@@ -1227,3 +1850,278 @@ class TestProjectLedger:
             assert set(tasks) == arms, f"row {number}"
             for arm in tasks.values():
                 assert set(arm) == set(row["evaluation"]["suite"]), f"row {number}"
+
+    def test_every_zero_shot_row_of_a_model_repeats_its_original(self) -> None:
+        # The suite is deterministic on Metal: each model's original, scored
+        # again beside every comparison of that model, gives the same figures
+        # to the last digit, which is what lets RESULTS.md set the rows of one
+        # model side by side. Rows 322 to 351 brought three models besides
+        # Qwen2.5-0.5B-Instruct (MEMORY.md, "R1 scored").
+        entries = self._entries()
+        assert len(entries) >= 351
+        first: dict[str, tuple[int, Any]] = {}
+        for number, row in enumerate(entries, start=1):
+            if row["kind"] != "zeroshot":
+                continue
+            earlier, figures = first.setdefault(row["model"], (number, row["tasks"]["original"]))
+            assert row["tasks"]["original"] == figures, f"row {number} is not row {earlier}"
+        assert len(first) >= 4
+
+    # The nine MRound checkpoints scored in two rows of 330 to 351, beside the
+    # reference's SignRound v2 arm and beside its default arm of one seed: the
+    # 2 bit tables on Qwen2.5-1.5B-Instruct (rows 165 to 170) and on
+    # Qwen2.5-3B-Instruct (rows 151, 152 and 155 to 158), and the mixed 2.5
+    # one on Qwen2.5-3B-Instruct (rows 201 to 206). Then R5's two at
+    # `auto-round-best`, seed 42 on Qwen2.5-0.5B-Instruct (MEMORY.md, "R5's
+    # task suites"): row 48's mixed 2.5 checkpoint beside the reference's
+    # SignRound v2 arm of row 352 and its default arm of row 48, and MRound's
+    # 2 bit one beside those of rows 353 and 354. The last pair is the mixed
+    # one again, of rows 358 and 359, on a checkpoint made three months later.
+    SCORED_BESIDE_BOTH_TUNINGS = (
+        (331, 330),
+        (333, 332),
+        (335, 334),
+        (340, 339),
+        (342, 341),
+        (344, 343),
+        (347, 346),
+        (349, 348),
+        (351, 350),
+        (355, 327),
+        (356, 357),
+        (366, 367),
+    )
+
+    def test_a_checkpoint_scored_beside_both_tunings_repeats_its_figures(self) -> None:
+        entries = self._entries()
+        assert len(entries) >= 371
+        for number, twin in self.SCORED_BESIDE_BOTH_TUNINGS:
+            row, other = entries[number - 1], entries[twin - 1]
+            assert row["kind"] == other["kind"] == "zeroshot", f"row {number}"
+            cited = entries[row["evaluation"]["head_to_head_row"] - 1]
+            cited_twin = entries[other["evaluation"]["head_to_head_row"] - 1]
+            assert cited["calibration"]["seed"] == cited_twin["calibration"]["seed"]
+            # One MRound checkpoint: the same perplexity in both head to head rows.
+            mround = cited["perplexity"]["quantized"]
+            assert mround == cited_twin["perplexity"]["quantized"], f"row {number}"
+            assert row["evaluation"]["suite"] == other["evaluation"]["suite"]
+            for arm in ("original", "quantized"):
+                assert row["tasks"][arm] == other["tasks"][arm], f"row {number} {arm}"
+            assert row["tasks"]["reference"] != other["tasks"]["reference"], f"row {number}"
+
+    # The tables of accuracies RESULTS.md prints from zero shot rows, each
+    # named by the head to head rows those rows score: three seeds against
+    # both of the reference's tunings (the default arms, then the SignRound v2
+    # ones), seeds against one tuning, and two single rows side by side.
+    TASK_NAMES = (
+        ("lambada_openai", "LAMBADA"),
+        ("hellaswag", "HellaSwag"),
+        ("winogrande", "Winogrande"),
+        ("piqa", "PIQA"),
+        ("mmlu", "MMLU"),
+        ("truthfulqa_mc1", "TruthfulQA MC1"),
+        ("truthfulqa_mc2", "TruthfulQA MC2"),
+        ("openbookqa", "OpenBookQA"),
+        ("boolq", "BoolQ"),
+        ("rte", "RTE"),
+        ("arc_easy", "ARC Easy"),
+        ("arc_challenge", "ARC Challenge"),
+    )
+    BOTH_TUNINGS_TABLES = (
+        ((160, 162, 164), (159, 161, 163)),  # Qwen2.5-0.5B-Instruct, 2 bits
+        ((166, 168, 170), (165, 167, 169)),  # Qwen2.5-1.5B-Instruct, 2 bits
+        ((152, 156, 158), (151, 155, 157)),  # Qwen2.5-3B-Instruct, 2 bits
+        ((202, 204, 206), (201, 203, 205)),  # Qwen2.5-3B-Instruct, mixed 2.5
+    )
+    ONE_TUNING_TABLES = (
+        (216, 220, 224),  # Qwen2.5-0.5B-Instruct, mixed 2.5
+        (215, 219, 223),  # the same, the reference's SignRound v2 tuning
+        (244, 252, 253),  # Qwen2.5-0.5B-Instruct, 3 bits
+        (245, 250, 251),  # Qwen2.5-1.5B-Instruct, 4 bits
+        (246,),  # Qwen2.5-3B-Instruct, 4 bits
+        (49, 50, 51),  # SmolLM2-135M-Instruct, mixed 2.5
+        (358, 360, 361),  # Qwen2.5-0.5B-Instruct, mixed 2.5, the strongest corner
+        (353, 362, 363),  # the same corner at 2 bits
+    )
+    SIDE_BY_SIDE_TABLES = (
+        ((54, "4 bits"), (380, "2 bits")),  # SmolLM2-135M-Instruct
+        ((216, "200 steps"), (48, "1,000 steps")),  # the reference's two recipes
+    )
+
+    @staticmethod
+    def _public(name: str) -> str:
+        """A public document as this tree carries it: under public/ here, at the root exported."""
+        for path in (REPO_ROOT / "public" / name, REPO_ROOT / name):
+            if path.exists():
+                return path.read_text(encoding="utf-8")
+        pytest.skip(f"no {name} in this tree")
+
+    @classmethod
+    def _results_md(cls) -> str:
+        return cls._public("RESULTS.md")
+
+    @staticmethod
+    def _signed(value: float) -> str:
+        value = round(value, 2)
+        return "0.00" if value == 0 else f"{value:+.2f}"
+
+    @classmethod
+    def _accuracy(cls, row: dict[str, Any], arm: str, task: str | None) -> float:
+        """An arm's accuracy in percent on one task, or its mean over the twelve."""
+        tasks = row["tasks"][arm]
+        if task is None:
+            return 100 * statistics.fmean(tasks[name]["acc"] for name, _ in cls.TASK_NAMES)
+        return 100 * float(tasks[task]["acc"])
+
+    @classmethod
+    def _against(cls, rows: list[dict[str, Any]], task: str | None) -> list[float]:
+        return [
+            cls._accuracy(r, "quantized", task) - cls._accuracy(r, "reference", task) for r in rows
+        ]
+
+    @classmethod
+    def _table(cls, head: str, line: Any) -> str:
+        """A table whose first line is the mean and whose tasks follow by MRound's lead."""
+        columns = head.count("|") - 1
+        lines = [head, "|" + "---|" * columns, line(None, "mean of the twelve", " points")[0]]
+        tasks = sorted((line(task, name, "") for task, name in cls.TASK_NAMES), key=lambda x: -x[1])
+        return "\n".join([*lines, *(text for text, _ in tasks)])
+
+    @classmethod
+    def _both_tunings_table(cls, default: list[dict[str, Any]], own: list[dict[str, Any]]) -> str:
+        def line(task: str | None, label: str, unit: str) -> tuple[str, float]:
+            o = cls._accuracy(default[0], "original", task)
+            m = statistics.fmean(cls._accuracy(r, "quantized", task) for r in default)
+            first, second = cls._against(default, task), cls._against(own, task)
+            cells = [
+                label,
+                f"{o:.2f}",
+                f"{m:.2f}",
+                f"{statistics.fmean(cls._accuracy(r, 'reference', task) for r in default):.2f}",
+                cls._signed(statistics.fmean(first)) + unit,
+                f"{cls._signed(min(first))} to {cls._signed(max(first))}",
+                f"{statistics.fmean(cls._accuracy(r, 'reference', task) for r in own):.2f}",
+                cls._signed(statistics.fmean(second)) + unit,
+                f"{cls._signed(min(second))} to {cls._signed(max(second))}",
+            ]
+            return "| " + " | ".join(cells) + " |", statistics.fmean(first)
+
+        head = (
+            "| task | original | MRound | the reference's default | MRound against it | per seed"
+            " | the reference's SignRound v2 | MRound against it | per seed |"
+        )
+        return cls._table(head, line)
+
+    @classmethod
+    def _one_tuning_table(cls, rows: list[dict[str, Any]]) -> str:
+        seeds = len(rows) > 1
+
+        def line(task: str | None, label: str, unit: str) -> tuple[str, float]:
+            against = cls._against(rows, task)
+            cells = [
+                label,
+                f"{cls._accuracy(rows[0], 'original', task):.2f}",
+                f"{statistics.fmean(cls._accuracy(r, 'reference', task) for r in rows):.2f}",
+                f"{statistics.fmean(cls._accuracy(r, 'quantized', task) for r in rows):.2f}",
+                cls._signed(statistics.fmean(against)) + unit,
+            ]
+            if seeds:
+                cells.append(f"{cls._signed(min(against))} to {cls._signed(max(against))}")
+            return "| " + " | ".join(cells) + " |", statistics.fmean(against)
+
+        head = "| task | original | reference | MRound | MRound against it |"
+        return cls._table(head + (" per seed |" if seeds else ""), line)
+
+    @classmethod
+    def _side_by_side_table(
+        cls, first: tuple[dict[str, Any], str], second: tuple[dict[str, Any], str]
+    ) -> str:
+        (a, of_a), (b, of_b) = first, second
+
+        def line(task: str | None, label: str, unit: str) -> tuple[str, float]:
+            cells = [label, f"{cls._accuracy(a, 'original', task):.2f}"]
+            for row in (a, b):
+                reference = cls._accuracy(row, "reference", task)
+                mround = cls._accuracy(row, "quantized", task)
+                cells += [
+                    f"{reference:.2f}",
+                    f"{mround:.2f}",
+                    cls._signed(mround - reference) + unit,
+                ]
+            return "| " + " | ".join(cells) + " |", cls._against([b], task)[0]
+
+        head = (
+            f"| task | original | reference, {of_a} | MRound, {of_a} | MRound against it"
+            f" | reference, {of_b} | MRound, {of_b} | MRound against it |"
+        )
+        return cls._table(head, line)
+
+    def _scored(self) -> dict[int, dict[str, Any]]:
+        """The zero shot rows by the head to head row each scores."""
+        return {
+            row["evaluation"]["head_to_head_row"]: row
+            for row in self._entries()
+            if row["kind"] == "zeroshot" and "head_to_head_row" in row["evaluation"]
+        }
+
+    # The mixed arm's twin is row 227, whose reference arm row 216 scored as
+    # well: the suite on row 216 is its 0.15.0 side.
+    SUITE_OF_THE_SAME_ARM = (227, 216)
+
+    def test_results_md_reads_the_later_release_on_the_suite(self) -> None:
+        entries, scored = self._entries(), self._scored()
+        assert len(entries) >= 392
+        twin_row, suite = self.SUITE_OF_THE_SAME_ARM
+        one, other = (entries[number - 1]["perplexity"] for number in (twin_row, suite))
+        assert one["reference"] == other["reference"]
+        leads, moved, means = [], [], []
+        for _, _, pairs in self.LATER_RELEASE:
+            rows = [scored[number] for number, *_ in pairs]
+            twins = [scored[suite if twin == twin_row else twin] for _, twin, _ in pairs]
+            theirs = [self._accuracy(row, "reference", None) for row in rows]
+            before = [self._accuracy(row, "reference", None) for row in twins]
+            ours = [self._accuracy(row, "quantized", None) for row in rows]
+            assert ours == [self._accuracy(row, "quantized", None) for row in twins]
+            leads.append([mine - other for mine, other in zip(ours, theirs, strict=True)])
+            moved.append([now - then for now, then in zip(theirs, before, strict=True)])
+            means.append(tuple(statistics.fmean(side) for side in (ours, theirs, before)))
+        (mround, default, default_before), (_, own, own_before), of_the_mixed_arm = means
+        mixed, against, mixed_before = of_the_mixed_arm
+        flat = self._flat(self._results_md())
+        a, b, c = leads[0]
+        d, e, f = leads[1]
+        assert (
+            f"Against the default ones at 2 bits it leads by {a:.2f}, {b:.2f} and {c:.2f} points,"
+            f" {mround - default:.2f} on the mean ({mround:.2f} against {default:.2f}), the ranges"
+            f" apart; against the SignRound v2 ones by {d:.2f}, {e:.2f} and {f:.2f},"
+            f" {mround - own:.2f} on the mean (against {own:.2f}), the ranges overlapping; and at"
+            f" mixed 2.5 by {leads[2][0]:.2f} ({mixed:.2f} against {against:.2f}). Against the"
+            f" 0.15.0 arms those leads are {mround - default_before:.2f}, {mround - own_before:.2f}"
+            f" and {mixed - mixed_before:.2f}."
+        ) in flat
+        a, b, c = moved[0]
+        d, e, f = moved[1]
+        assert (
+            f"moved by {a:.2f}, {b:.2f} and {c:.2f} points, and its SignRound v2 arms by"
+            f" {d:.2f}, {e:.2f} and {f:.2f}."
+        ) in flat
+
+    def test_results_md_prints_its_task_tables_from_the_ledger(self) -> None:
+        # Each such table is its rows put through one computation, the
+        # differences taken before rounding and the tasks in order of
+        # MRound's lead, so a figure copied or rounded by hand shows here.
+        assert len(self._entries()) >= 388
+        results, scored = self._results_md(), self._scored()
+        tables = [
+            *(
+                self._both_tunings_table([scored[n] for n in default], [scored[n] for n in own])
+                for default, own in self.BOTH_TUNINGS_TABLES
+            ),
+            *(self._one_tuning_table([scored[n] for n in rows]) for rows in self.ONE_TUNING_TABLES),
+            *(
+                self._side_by_side_table((scored[a], of_a), (scored[b], of_b))
+                for (a, of_a), (b, of_b) in self.SIDE_BY_SIDE_TABLES
+            ),
+        ]
+        for table in tables:
+            assert table in results, table.splitlines()[2]

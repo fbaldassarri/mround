@@ -190,6 +190,8 @@ module = [
     "mlx.*",
     "mlx_lm",
     "mlx_lm.*",
+    "huggingface_hub",
+    "huggingface_hub.*",
     "transformers.*",
     "safetensors.*",
     "datasets.*",

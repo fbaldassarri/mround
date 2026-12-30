@@ -386,3 +386,33 @@ class TestSameArgument:
         thing = object()
         assert blocks.same_argument(mx, thing, thing)
         assert not blocks.same_argument(mx, object(), object())
+
+
+class TestArraysIn:
+    """The arrays inside a captured argument, which the micro batch check reads.
+
+    The walk is MLX's ``tree_flatten`` since 2026-12-11 (MEMORY.md D-087), and
+    these hold it to what the walk it replaced did: every array in a list, a
+    tuple or a dictionary, at any depth, in order, and nothing else.
+    """
+
+    def test_a_bare_array_is_the_only_array(self) -> None:
+        one = mx.array([1.0])
+        found = list(blocks._arrays_in(mx, one))
+        assert len(found) == 1
+        assert found[0] is one
+
+    def test_nested_containers_are_walked_in_order(self) -> None:
+        a, b, c, d, e = (mx.array([float(i)]) for i in range(5))
+        value = (a, [None, b, {"mask": c, "rest": (d,)}], {"cache": e})
+        found = list(blocks._arrays_in(mx, value))
+        assert len(found) == 5
+        assert all(got is want for got, want in zip(found, (a, b, c, d, e), strict=True))
+
+    def test_anything_but_an_array_is_passed_over(self) -> None:
+        value: tuple[Any, ...] = (None, "causal", 3, 1.5, object(), [None, ()], {}, {"mask": None})
+        assert list(blocks._arrays_in(mx, value)) == []
+
+    def test_an_object_holding_arrays_is_not_entered(self) -> None:
+        cache = type("Cache", (), {"keys": mx.array([1.0]), "values": mx.array([2.0])})()
+        assert list(blocks._arrays_in(mx, [cache, {"cache": cache}])) == []

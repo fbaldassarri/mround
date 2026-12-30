@@ -27,7 +27,15 @@ import mlx.core as mx
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-__all__ = ["StageMeter", "active_memory", "device_memory", "peak_memory", "reset_peak_memory"]
+__all__ = [
+    "StageMeter",
+    "active_memory",
+    "bounded_cache",
+    "device_memory",
+    "held_memory",
+    "peak_memory",
+    "reset_peak_memory",
+]
 
 
 def peak_memory() -> int:
@@ -68,6 +76,50 @@ def active_memory() -> int:
         if callable(getter):
             return int(getter())
     return 0
+
+
+def held_memory() -> int:
+    """What MLX holds now, in use and kept for reuse, or zero if this build will not say.
+
+    In bytes. The peak counts what was in use. What the rest of a Mac goes
+    without is this, since MLX keeps the memory it frees for the next request.
+    """
+    held = active_memory()
+    for owner in (mx, getattr(mx, "metal", None)):
+        getter = getattr(owner, "get_cache_memory", None)
+        if callable(getter):
+            return held + int(getter())
+    return held
+
+
+@contextlib.contextmanager
+def bounded_cache(limit: int) -> Iterator[None]:
+    """Run the code inside with MLX keeping about ``limit`` bytes for reuse.
+
+    MLX hands back freed memory only once the process nears 95 percent of the
+    working set macOS recommends for the GPU, which is most of a Mac's memory,
+    and a kept buffer serves only a request within two pages of its own size
+    (``mlx/backend/metal/allocator.cpp`` and ``mlx/backend/common/buffer_cache.h``
+    in 0.32.0). A loop whose shapes repeat fills that store once and lives off
+    it. A loop whose shapes keep changing reuses little of it and fills it all
+    the same, until the process holds most of a memory the whole machine shares
+    and is the likely one to be killed when that runs short (MEMORY.md,
+    2026-12-27).
+
+    The store may pass the limit by one buffer, until the next allocation. No
+    computed value depends on it. The limit before is put back at the end, and a
+    build that cannot be told a limit runs as it did.
+    """
+    for owner in (mx, getattr(mx, "metal", None)):
+        setter = getattr(owner, "set_cache_limit", None)
+        if callable(setter):
+            before = setter(limit)
+            try:
+                yield
+            finally:
+                setter(before)
+            return
+    yield
 
 
 def device_memory() -> int:
